@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Environments
+.venv/
+venv/
+
+# Runtime state (transcripts, checkpoints, key history stay local)
+.heads/sessions/
+.heads/checkpoints/
+.heads/exports/
+.heads/history.json
+
+# Editor extension build output
+*.vsix

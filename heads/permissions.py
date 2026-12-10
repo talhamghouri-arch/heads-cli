@@ -1,0 +1,399 @@
+"""Permission decisions and workspace path confinement.
+
+This is a guardrail, not an OS sandbox. Shell commands run with the user's
+privileges; approval prompts and dangerous-command patterns reduce accidents,
+but a determined command can still escape the workspace.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+from .util import unique
+
+READ_TOOLS = {"read", "glob", "grep", "list_dir", "task", "todo_write", "web_fetch", "web_search"}
+FILE_TOOLS = {"read", "write", "edit", "glob", "grep", "list_dir"}
+MUTATING_TOOLS = {"write", "edit", "shell"}
+KNOWN_TOOLS = FILE_TOOLS | MUTATING_TOOLS | {"task", "todo_write", "web_fetch", "web_search"}
+
+# Rule names use the familiar Tool(specifier) spelling; the canonical tool
+# names are lowercase. ``*`` matches every tool.
+TOOL_NAME_ALIASES = {
+    "bash": "shell",
+    "shell": "shell",
+    "read": "read",
+    "write": "write",
+    "edit": "edit",
+    "glob": "glob",
+    "grep": "grep",
+    "listdir": "list_dir",
+    "list_dir": "list_dir",
+    "task": "task",
+    "todowrite": "todo_write",
+    "todo_write": "todo_write",
+    "webfetch": "web_fetch",
+    "web_fetch": "web_fetch",
+    "websearch": "web_search",
+    "web_search": "web_search",
+}
+
+# Obviously destructive commands are blocked even in full-auto mode. These
+# are guardrails for common mistakes and prompt-injection payloads, not a
+# sandbox: an approved shell command still runs with the user's privileges.
+DANGEROUS_PATTERNS: list[tuple[str, str]] = [
+    (
+        r"\brm\s+(?:-[a-zA-Z]*[rf][a-zA-Z]*\s+)+(?:/|~|\.\.?|\*|/\*)(?:\s|$)",
+        "recursive delete of a root, home, current, or wildcard path",
+    ),
+    (r"\b(mkfs|fdisk|diskpart)\b", "disk partitioning or formatting"),
+    (r"\bformat\s+[a-zA-Z]:", "drive format"),
+    (r"\bdd\s+[^\n]*of=/dev/(sd|nvme|disk)", "raw disk write"),
+    (r":\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:", "fork bomb"),
+    (r"\b(shutdown|reboot|halt|poweroff)\b", "machine shutdown"),
+    (
+        r"\b(?:Remove-Item|rmdir|rd)\b[^\n]*(?:-Recurse|-r)\b[^\n]*(?:-Force|-f)\b[^\n]*(?:[A-Za-z]:\\|~|\$HOME|\$env:(?:USERPROFILE|HOME)|\*|\.\.?)(?:\s|$)",
+        "recursive forced delete of a root, home, current, or wildcard path",
+    ),
+    (r"\bgit\s+push\b[^\n]*--force(?!-with-lease)", "force push"),
+    (r"\bgit\s+clean\b[^\n]*-[a-zA-Z]*f", "destructive git clean"),
+    (r"\bgit\s+reset\s+--hard\b", "discarding working-tree changes with git reset --hard"),
+    (r"\bfind\b[^\n]*\s-delete\b", "find -delete"),
+    (
+        r"\b(?:curl|wget)\b[^\n]*\|\s*(?:sudo\s+)?(?:ba|z|k|da)?sh\b",
+        "piping a download into a shell",
+    ),
+    (
+        r"\b(?:curl|wget)\b[^\n]*\|\s*(?:sudo\s+)?(?:python[0-9.]*|perl|ruby|node|pwsh|powershell)\b",
+        "piping a download into an interpreter",
+    ),
+    (
+        r"\b(?:curl|wget|Invoke-WebRequest|iwr)\b[^\n]*\|\s*(?:iex|Invoke-Expression)\b",
+        "executing downloaded code",
+    ),
+    (
+        r"\b(?:iex|Invoke-Expression)\b[^\n]*(?:DownloadString|Invoke-WebRequest|iwr|curl|wget)",
+        "executing downloaded code",
+    ),
+    (r">\s*/dev/(sd|nvme|disk)", "raw disk write"),
+    (r"\bchmod\s+-R\s+777\s+/", "world-writable root"),
+    (r"\bwipefs\b", "wipe filesystem signatures"),
+]
+
+
+class WorkspacePathError(Exception):
+    """Domain error used by tools when a path cannot be used."""
+
+
+@dataclass
+class Decision:
+    action: str  # allow | deny | ask
+    reason: str = ""
+    grant_key: str = ""
+
+
+def _inside(path: Path, root: Path) -> bool:
+    try:
+        path.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
+@dataclass
+class Rule:
+    """One ``Tool(specifier)`` permission rule.
+
+    Shell rules match the command line: ``Bash(git status:*)`` allows any
+    command whose first words are ``git status``. File rules match the path
+    against a glob relative to the workspace: ``Edit(src/**)``. A bare tool
+    name (``Read``) matches every call to that tool.
+    """
+
+    tool: str
+    spec: str | None = None
+    prefix: bool = False
+
+    @classmethod
+    def parse(cls, raw: str) -> "Rule | None":
+        text = str(raw or "").strip()
+        if not text:
+            return None
+        tool = text
+        spec: str | None = None
+        if text.endswith(")") and "(" in text:
+            tool, _, tail = text.partition("(")
+            spec = tail[:-1].strip() or None
+        name = tool.strip().lower()
+        tool = TOOL_NAME_ALIASES.get(name, name)
+        prefix = False
+        if spec and spec.endswith(":*"):
+            spec = spec[:-2].strip() or None
+            prefix = True
+        return cls(tool, spec, prefix)
+
+    def __str__(self) -> str:
+        if not self.spec:
+            return self.tool
+        return f"{self.tool}({self.spec}{':*' if self.prefix else ''})"
+
+    def _path_matches(self, raw: object, cwd: Path) -> bool:
+        value = str(raw) if raw not in (None, "") else "."
+        candidate = Path(value).expanduser()
+        if not candidate.is_absolute():
+            candidate = cwd / candidate
+        try:
+            resolved = candidate.resolve()
+        except (OSError, RuntimeError):
+            resolved = candidate
+        try:
+            rel = resolved.relative_to(cwd.resolve()).as_posix()
+        except ValueError:
+            rel = resolved.as_posix()
+        spec = str(self.spec or "").replace("\\", "/")
+        return fnmatch.fnmatch(rel, spec) or fnmatch.fnmatch(resolved.as_posix(), spec)
+
+    def matches(self, tool: str, args: dict, cwd: Path) -> bool:
+        if self.tool not in ("*", tool):
+            return False
+        if not self.spec:
+            return True
+        if tool == "shell":
+            command = " ".join(str(args.get("command") or "").split())
+            spec = " ".join(self.spec.split())
+            if self.prefix:
+                return command == spec or command.startswith(spec + " ")
+            return command == spec
+        if tool in FILE_TOOLS:
+            return self._path_matches(args.get("path") or args.get("workdir"), cwd)
+        return True
+
+
+
+def resolve_path(
+    cwd: Path,
+    raw_path: str | None,
+    extra_paths: list[Path] | None = None,
+    default: str = ".",
+) -> Path:
+    """Resolve a tool path and reject anything outside the allowed roots."""
+    value = raw_path if raw_path not in (None, "") else default
+    candidate = Path(str(value)).expanduser()
+    if not candidate.is_absolute():
+        candidate = cwd / candidate
+    try:
+        resolved = candidate.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise WorkspacePathError(f"cannot resolve path: {value} ({exc})") from None
+    roots = [cwd.resolve(), *(path.resolve() for path in (extra_paths or []))]
+    if not any(_inside(resolved, root) for root in roots):
+        allowed = ", ".join(str(root) for root in roots)
+        raise WorkspacePathError(f"path outside the workspace: {value} (allowed: {allowed})")
+    return resolved
+
+
+class PermissionPolicy:
+    def __init__(
+        self,
+        cwd: Path,
+        mode: str = "ask",
+        allow: list[str] | None = None,
+        deny: list[str] | None = None,
+        extra_paths: list[str | Path] | None = None,
+        protected: list[str] | None = None,
+        grants: list[dict[str, str]] | None = None,
+        on_grant: Callable[[str, str], None] | None = None,
+        rules: dict[str, list[str]] | None = None,
+    ):
+        if mode not in ("ask", "edits", "auto", "plan", "readonly"):
+            raise ValueError(f"unknown permission mode: {mode}")
+        self.cwd = cwd.resolve()
+        self.mode = mode
+        self.allow = set(allow or [])
+        self.deny = set(deny or [])
+        self.extra_paths = [Path(path).expanduser().resolve() for path in (extra_paths or [])]
+        # Locations the user approved at runtime. Persistent approvals last for
+        # the session; temporary ones cover a single tool call.
+        self.approved_paths: list[Path] = []
+        self._temp_paths: list[Path] = []
+        self.protected = set(protected or [".git", ".heads"])
+        self.grants = {
+            (str(item.get("tool", "")), str(item.get("key", "")))
+            for item in (grants or [])
+            if isinstance(item, dict)
+        }
+        self.on_grant = on_grant
+        rules = rules or {}
+        self.rule_allow = [rule for rule in (Rule.parse(item) for item in rules.get("allow") or []) if rule]
+        self.rule_deny = [rule for rule in (Rule.parse(item) for item in rules.get("deny") or []) if rule]
+
+
+    def grant(self, tool: str, key: str) -> None:
+        self.grants.add((tool, key))
+        if self.on_grant:
+            self.on_grant(tool, key)
+
+    def clear_grants(self) -> None:
+        self.grants.clear()
+
+    def _roots(self) -> list[Path]:
+        return [self.cwd, *self.extra_paths, *self.approved_paths, *self._temp_paths]
+
+    def _unchecked_path(self, raw: str | None, default: str = ".") -> Path | None:
+        value = raw if raw not in (None, "") else default
+        candidate = Path(str(value)).expanduser()
+        if not candidate.is_absolute():
+            candidate = self.cwd / candidate
+        try:
+            return candidate.resolve()
+        except (OSError, RuntimeError):
+            return None
+
+    def approve_call(self, tool: str, args: dict, persistent: bool = False) -> None:
+        """Allow the location a tool asked for after the user approved it."""
+        if tool == "shell":
+            raw = args.get("workdir")
+        elif tool in FILE_TOOLS:
+            raw = args.get("path")
+        else:
+            return
+        resolved = self._unchecked_path(raw)
+        if resolved is None or any(_inside(resolved, root) for root in self._roots()):
+            return
+        if persistent:
+            self.approved_paths.append(resolved)
+        else:
+            self._temp_paths.append(resolved)
+
+    def clear_temp_paths(self) -> None:
+        self._temp_paths.clear()
+
+    def validate_path(self, path: Path) -> Path:
+        """Resolve an already-constructed path and enforce roots/protection.
+
+        File tools use this for every candidate entry, not just the top-level
+        argument. Without it, a symlink inside the workspace could point at
+        ``.git/config`` or a file outside the workspace and still be read by
+        grep/glob/list_dir.
+        """
+        try:
+            resolved = path.resolve()
+        except (OSError, RuntimeError) as exc:
+            raise WorkspacePathError(f"cannot resolve path: {path} ({exc})") from None
+        if not any(_inside(resolved, root) for root in self._roots()):
+            raise WorkspacePathError(f"path outside the workspace: {path}")
+        lowered = {part.lower() for part in resolved.parts}
+        for part in self.protected:
+            if part.lower() in lowered:
+                raise WorkspacePathError(f"refusing to access protected path: {part}")
+        return resolved
+
+    def grant_key(self, tool: str, args: dict) -> str:
+        if tool in FILE_TOOLS:
+            try:
+                path = resolve_path(self.cwd, args.get("path"), self._roots())
+                return f"path:{path}"
+            except WorkspacePathError:
+                # Outside the workspace: key the grant to the exact path so an
+                # approval cannot silently widen into "all writes".
+                resolved = self._unchecked_path(args.get("path"))
+                return f"path:{resolved}" if resolved is not None else f"tool:{tool}"
+        if tool == "shell":
+            return f"cmd:{str(args.get('command', '')).strip()}"
+        return f"tool:{tool}"
+
+    def decide(self, tool: str, args: dict) -> Decision:
+        is_mcp = tool.startswith("mcp__")
+        if tool not in KNOWN_TOOLS and not is_mcp:
+            return Decision("deny", f"unknown tool: {tool}")
+        if tool in self.deny:
+            return Decision("deny", "tool is disabled by configuration")
+        key = self.grant_key(tool, args)
+
+        # Validate locations before any mode or allowlist can approve the call.
+        outside = ""
+        if tool in FILE_TOOLS or tool == "shell":
+            try:
+                path = args.get("path") if tool != "shell" else args.get("workdir")
+                resolved = resolve_path(self.cwd, path, self._roots())
+                self.validate_path(resolved)
+            except WorkspacePathError as exc:
+                message = str(exc)
+                if "outside the workspace" not in message:
+                    return Decision("deny", message, key)
+                outside = message
+
+        if tool == "shell":
+            command = str(args.get("command") or "")
+            if not command.strip():
+                return Decision("deny", "empty command", key)
+            if len(command) > 20_000:
+                return Decision("deny", "command is unreasonably long", key)
+            for pattern, reason in DANGEROUS_PATTERNS:
+                if re.search(pattern, command, flags=re.IGNORECASE):
+                    return Decision("deny", f"blocked dangerous command ({reason})", key)
+
+        # Explicit deny rules are a hard boundary: they win over modes,
+        # allowlists, and earlier session grants.
+        for rule in self.rule_deny:
+            if rule.matches(tool, args, self.cwd):
+                return Decision("deny", f"blocked by permission rule {rule}", key)
+        rule_allowed = any(rule.matches(tool, args, self.cwd) for rule in self.rule_allow)
+
+        if outside:
+            if self.mode in ("readonly", "plan"):
+                return Decision("deny", outside, key)
+            # A file rule names the path it approves. A shell rule names a
+            # command, not a working directory, so it cannot approve an
+            # outside workdir on its own.
+            if rule_allowed and tool != "shell":
+                return Decision("allow", "allowed by permission rule", key)
+            # An explicit approval is required before touching a location
+            # outside the workspace, even in auto mode.
+            return Decision("ask", "path is outside the workspace; approve to allow this location", key)
+
+        if self.mode in ("readonly", "plan"):
+            if tool in READ_TOOLS:
+                return Decision("allow", f"{self.mode} mode", key)
+            return Decision("deny", f"{tool} is disabled in {self.mode} mode", key)
+
+        if tool in READ_TOOLS:
+            return Decision("allow", "read-only tool", key)
+
+        if (tool, key) in self.grants or (tool, f"tool:{tool}") in self.grants:
+            return Decision("allow", "approved earlier in this session", key)
+
+        if tool in self.allow:
+            return Decision("allow", "allowed by configuration", key)
+
+        if rule_allowed:
+            return Decision("allow", "allowed by permission rule", key)
+
+        if self.mode == "auto":
+            return Decision("allow", "auto mode", key)
+        if self.mode == "edits" and tool in ("write", "edit"):
+            return Decision("allow", "edits mode", key)
+
+        if tool == "shell":
+            return Decision("ask", "shell commands require approval", key)
+        if tool in ("write", "edit"):
+            return Decision("ask", "file changes require approval", key)
+        return Decision("ask", "tool requires approval", key)
+
+    def allow_path(self, raw_path: str | None, default: str = ".") -> Path:
+        return resolve_path(self.cwd, raw_path, self._roots(), default)
+
+
+def env_allowed(env_name: str, deny_patterns: list[str]) -> bool:
+    lower = env_name.lower()
+    for pattern in deny_patterns:
+        if fnmatch.fnmatch(lower, pattern.lower()):
+            return False
+    return True
+
+
+def summarize_grants(policy: PermissionPolicy) -> list[str]:
+    return unique(f"{tool}: {key}" for tool, key in sorted(policy.grants))

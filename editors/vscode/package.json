@@ -1,0 +1,113 @@
+{
+  "name": "heads-vscode",
+  "displayName": "Heads",
+  "description": "Use the Heads coding agent from inside VS Code.",
+  "version": "1.0.0",
+  "publisher": "heads",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Other"
+  ],
+  "activationEvents": [
+    "onView:heads.chat"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "heads",
+          "title": "Heads",
+          "icon": "media/heads.svg"
+        }
+      ]
+    },
+    "views": {
+      "heads": [
+        {
+          "type": "webview",
+          "id": "heads.chat",
+          "name": "Chat",
+          "icon": "media/heads.svg"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "heads.openChat",
+        "title": "Heads: Open Chat"
+      },
+      {
+        "command": "heads.newChat",
+        "title": "Heads: New Chat"
+      },
+      {
+        "command": "heads.selectModel",
+        "title": "Heads: Select Model"
+      },
+      {
+        "command": "heads.selectMode",
+        "title": "Heads: Set Permission Mode"
+      },
+      {
+        "command": "heads.resumeSession",
+        "title": "Heads: Resume Session"
+      },
+      {
+        "command": "heads.stop",
+        "title": "Heads: Stop"
+      },
+      {
+        "command": "heads.restart",
+        "title": "Heads: Restart Bridge"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "heads.stop",
+        "key": "ctrl+alt+escape",
+        "mac": "cmd+alt+escape"
+      }
+    ],
+    "configuration": {
+      "title": "Heads",
+      "properties": {
+        "heads.command": {
+          "type": "string",
+          "default": "heads",
+          "description": "Executable used to start the Heads bridge. Falls back to the Python module when the executable is not found."
+        },
+        "heads.python": {
+          "type": "string",
+          "default": "python",
+          "description": "Python interpreter used for the fallback (python -m heads --ide)."
+        },
+        "heads.args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Extra arguments passed to heads when starting the bridge."
+        },
+        "heads.attachSelection": {
+          "type": "boolean",
+          "default": true,
+          "description": "Include the current selection in the prompt."
+        },
+        "heads.attachDiagnostics": {
+          "type": "boolean",
+          "default": true,
+          "description": "Include errors and warnings for the active file in the prompt."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "test": "node --check extension.js"
+  }
+}

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
+  <title id="title">Heads CLI logo</title>
+  <desc id="desc">A thick white infinity knot centered on a black square.</desc>
+  <rect width="1024" height="1024" fill="#000000"/>
+  <g transform="translate(512 512) scale(17.5) translate(-11.5 -12)"
+     fill="none" stroke="#ffffff" stroke-width="2.2"
+     stroke-linecap="round" stroke-linejoin="round">
+    <path d="M18.178 8c5.096 0 5.096 8 0 8-5.095 0-7.133-8-12.739-8-4.585 0-4.585 8 0 8 5.606 0 7.644-8 12.74-8z"/>
+  </g>
+</svg>

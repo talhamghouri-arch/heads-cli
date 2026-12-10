@@ -1,0 +1,166 @@
+{
+  "provider": "openai",
+  "mode": "ask",
+  "model": null,
+  "tool_protocol": "native",
+  "max_tokens": 8192,
+  "temperature": 0.1,
+  "context_window": 128000,
+  "timeout": 300,
+  "max_retries": 3,
+  "headers": {},
+  "providers": {
+    "openai": {
+      "type": "openai",
+      "base_url": "https://api.openai.com/v1",
+      "api_key_env": "OPENAI_API_KEY",
+      "tool_protocol": "native",
+      "model": "gpt-4o-mini"
+    },
+    "anthropic": {
+      "type": "anthropic",
+      "base_url": "https://api.anthropic.com",
+      "api_key_env": "ANTHROPIC_API_KEY",
+      "tool_protocol": "native",
+      "model": "claude-sonnet-4-5"
+    },
+    "grok": {
+      "type": "openai",
+      "base_url": "https://api.x.ai/v1",
+      "api_key_env": "XAI_API_KEY",
+      "tool_protocol": "native",
+      "model": "grok-4"
+    },
+    "openrouter": {
+      "type": "openai",
+      "base_url": "https://openrouter.ai/api/v1",
+      "api_key_env": "OPENROUTER_API_KEY",
+      "tool_protocol": "native",
+      "model": "openai/gpt-4o-mini"
+    },
+    "groq": {
+      "type": "openai",
+      "base_url": "https://api.groq.com/openai/v1",
+      "api_key_env": "GROQ_API_KEY",
+      "tool_protocol": "native",
+      "model": "openai/gpt-oss-120b"
+    },
+    "google": {
+      "type": "openai",
+      "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "api_key_env": "GEMINI_API_KEY",
+      "tool_protocol": "native",
+      "model": "gemini-2.5-flash"
+    },
+    "qwen": {
+      "type": "openai",
+      "base_url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+      "api_key_env": "DASHSCOPE_API_KEY",
+      "tool_protocol": "native",
+      "model": "qwen3-coder-plus"
+    },
+    "glm": {
+      "type": "openai",
+      "base_url": "https://api.z.ai/api/paas/v4",
+      "api_key_env": "ZAI_API_KEY",
+      "tool_protocol": "native",
+      "model": "glm-4.6"
+    },
+    "ollama": {
+      "type": "openai",
+      "base_url": "http://127.0.0.1:11434/v1",
+      "api_key_env": "",
+      "tool_protocol": "prompted",
+      "model": "qwen2.5-coder:7b"
+    },
+    "lmstudio": {
+      "type": "openai",
+      "base_url": "http://127.0.0.1:1234/v1",
+      "api_key_env": "",
+      "tool_protocol": "prompted",
+      "model": "local-model"
+    },
+    "llamacpp": {
+      "type": "openai",
+      "base_url": "http://127.0.0.1:8080/v1",
+      "api_key_env": "",
+      "tool_protocol": "prompted",
+      "model": "local-model"
+    }
+  },
+  "routing": {
+    "enabled": true,
+    "providers": [],
+    "cooldown": 120,
+    "auth_cooldown": 900,
+    "max_attempts": 8
+  },
+  "permissions": {
+    "allow": [],
+    "deny": [],
+    "rules": {
+      "allow": [],
+      "deny": []
+    },
+    "extra_paths": [],
+    "protected": [
+      ".git",
+      ".heads"
+    ]
+  },
+  "agent": {
+    "max_turns": 80,
+    "compact_at": 0.82,
+    "keep_recent_turns": 2,
+    "subagent_turns": 12,
+    "max_tool_output": 20000
+  },
+  "shell": {
+    "timeout": 120,
+    "max_output": 20000,
+    "env_deny": [
+      "*_API_KEY",
+      "*_TOKEN",
+      "*_SECRET",
+      "*PASSWORD*",
+      "*_PASS",
+      "*_PASS_*",
+      "*_CREDENTIAL*",
+      "*_PRIVATE_KEY*",
+      "AWS_ACCESS_KEY_ID",
+      "AWS_SECRET_ACCESS_KEY",
+      "HEADS_API_KEY",
+      "PGPASSWORD",
+      "MYSQL_PWD",
+      "DATABASE_URL"
+    ]
+  },
+  "web": {
+    "enabled": true,
+    "fetch": true,
+    "search": true,
+    "timeout": 20,
+    "max_bytes": 2000000,
+    "max_chars": 20000,
+    "allow_local": false
+  },
+  "hooks": {
+    "session_start": [],
+    "pre_tool": [],
+    "post_tool": []
+  },
+  "mcp": {
+    "servers": {},
+    "timeout": 30
+  },
+  "ui": {
+    "color": true,
+    "spinner": true,
+    "show_usage": true,
+    "banner": true,
+    "logo": true,
+    "mouse": true
+  },
+  "prices": {},
+  "prompt_cache": true
+}
