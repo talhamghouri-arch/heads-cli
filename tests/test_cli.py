@@ -76,6 +76,55 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("requires a prompt", err)
 
+    def test_headless_attaches_image(self):
+        png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+        image_path = self.cwd / "shot.png"
+        image_path.write_bytes(png)
+        with FakeOpenAIServer([text_chunks("seen")]) as server:
+            code, out, err = self.run_cli(
+                [*self.base_args(server), "-p", "what is this", "--image", "shot.png", "--yolo"]
+            )
+            request = server.requests[0]
+        self.assertEqual(code, 0, err)
+        user = [item for item in request["messages"] if item["role"] == "user"][0]
+        self.assertIsInstance(user["content"], list)
+        self.assertEqual(user["content"][1]["type"], "image_url")
+        sessions = list((self.cwd / ".heads" / "sessions").glob("*.json"))
+        saved = json.loads(sessions[0].read_text(encoding="utf-8"))
+        self.assertEqual(saved["messages"][0]["images"][0]["name"], "shot.png")
+
+    def test_missing_image_is_usage_error(self):
+        with FakeOpenAIServer([]) as server:
+            code, out, err = self.run_cli(
+                [*self.base_args(server), "-p", "look", "--image", "missing.png"]
+            )
+        self.assertEqual(code, 2)
+        self.assertIn("image not found", err)
+
+    def test_sandbox_flag_is_applied_to_config(self):
+        with FakeOpenAIServer([]) as server:
+            code, out, err = self.run_cli(
+                [
+                    *self.base_args(server),
+                    "--sandbox",
+                    "read-only",
+                    "--sandbox-network",
+                    "--print-config",
+                ]
+            )
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertEqual(payload["config"]["sandbox"]["mode"], "read-only")
+        self.assertTrue(payload["config"]["sandbox"]["network"])
+
+    def test_no_sandbox_disables_the_config(self):
+        with FakeOpenAIServer([]) as server:
+            code, out, err = self.run_cli(
+                [*self.base_args(server), "--no-sandbox", "--print-config"]
+            )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["config"]["sandbox"]["mode"], "off")
+
 
 if __name__ == "__main__":
     unittest.main()

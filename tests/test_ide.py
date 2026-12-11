@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import base64
 import json
 import os
 import subprocess
@@ -136,6 +137,65 @@ class IDEChatTests(IDETestCase):
         self.assertFalse(done["interrupted"])
         self.assertEqual(self.session.messages[0]["role"], "user")
         self.assertEqual(self.session.messages[1]["role"], "assistant")
+
+    def test_chat_accepts_images(self):
+        png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+        encoded = base64.b64encode(png).decode("ascii")
+        server, out = self.server(["seen"])
+        self.request(
+            server,
+            1,
+            "chat/send",
+            {
+                "text": "what is this",
+                "images": [{"name": "shot.png", "mediaType": "image/png", "data": encoded}],
+            },
+        )
+        self.assertTrue(server.wait_idle(5))
+        message = server.session.messages[0]
+        self.assertEqual(message["images"][0]["media_type"], "image/png")
+        self.assertEqual(message["images"][0]["name"], "shot.png")
+
+    def test_chat_rejects_invalid_image(self):
+        server, out = self.server([])
+        self.request(
+            server,
+            2,
+            "chat/send",
+            {"text": "look", "images": [{"name": "a.png", "data": "not base64!"}]},
+        )
+        error = [row for row in _messages(out) if row.get("id") == 2][0]["error"]
+        self.assertEqual(error["code"], -32602)
+
+    def test_image_only_send_is_allowed(self):
+        png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+        encoded = base64.b64encode(png).decode("ascii")
+        server, out = self.server(["described"])
+        self.request(
+            server,
+            3,
+            "chat/send",
+            {"text": "", "images": [{"name": "a.png", "data": encoded}]},
+        )
+        self.assertTrue(server.wait_idle(5))
+        self.assertEqual(server.session.messages[0]["content"], "")
+
+    def test_history_includes_image_names(self):
+        png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+        encoded = base64.b64encode(png).decode("ascii")
+        server, out = self.server(["ok"])
+        self.request(
+            server,
+            4,
+            "chat/send",
+            {"text": "look", "images": [{"name": "a.png", "data": encoded}]},
+        )
+        self.assertTrue(server.wait_idle(5))
+        self.request(server, 5, "session/history", {"limit": 10})
+        history = [row for row in _messages(out) if row.get("id") == 5][0]["result"]
+        user = [item for item in history["messages"] if item["role"] == "user"][0]
+        self.assertEqual(user["imageNames"], ["a.png"])
+        self.assertNotIn("data", json.dumps(user))
 
     def test_editor_context_is_added_to_the_prompt(self):
         server, out = self.server(["ok"])

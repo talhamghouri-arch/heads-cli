@@ -12,7 +12,9 @@ from .commands import CustomCommand, discover_commands
 from .config import Config, ConfigError
 from .context import estimate_history_tokens
 from .hooks import run_hooks
+from .media import MAX_IMAGES, MAX_TOTAL_BYTES, ImageError, describe, image_path_from_text, load_image
 from .prompt import memory_names
+from .sandbox import network_label, status as sandbox_status
 from .providers import Provider, ProviderError, RoutingProvider
 from .session import Session, SessionError
 from .slash import SLASH_COMMANDS, SLASH_DESCRIPTIONS, SlashCommands
@@ -40,11 +42,15 @@ class HeadsApp(SlashCommands):
         self.provider = provider
         self.ui = TerminalUI(config)
         provider.set_notifier(self.ui.notice)
+        # Plain mode prints each line once and skips cursor movement; the
+        # banner and slider then stay readable in log-style terminals.
+        self.redraw = self.ui.redraw
         self.reader = LineReader(
             commands=SLASH_COMMANDS,
             descriptions=SLASH_DESCRIPTIONS,
             history_path=config.home / "history.json",
             color=color_enabled(config.ui),
+            redraw=self.redraw,
         )
         self.custom_commands: dict[str, CustomCommand] = discover_commands(config.cwd, config.home)
         self._custom_lookup = {name.lower(): command for name, command in self.custom_commands.items()}
@@ -57,6 +63,9 @@ class HeadsApp(SlashCommands):
             }
         self.agent: Agent = create_agent(provider, config, session, self.ui, mode=config.mode)
         self._model_choices: list[tuple[str, str]] = []
+        # Images queued for the next prompt. `/image` and dropped paths add
+        # here; the next user turn consumes them.
+        self._pending_images: list[dict] = []
         # Context meter shown at the top right of the prompt. It reflects the
         # prompt + completion tokens of the most recent model request, which is
         # what actually occupies the window.
@@ -66,11 +75,14 @@ class HeadsApp(SlashCommands):
         self.reader.on_status = self._show_context
         self.reader.mouse = bool(config.ui.get("mouse", True)) and not os.environ.get("HEADS_NO_MOUSE")
 
-    def run(self, seed: str | None = None) -> int:
+    def run(self, seed: str | None = None, images: list[dict] | None = None) -> int:
         self._banner()
         for outcome in run_hooks(self.config, "session_start"):
             if outcome.output:
                 self.ui.notice(f"hook: {outcome.output}", "info" if outcome.ok else "warning")
+        if images:
+            self._pending_images = list(images)
+            self.ui.notice("Attached " + ", ".join(describe(item) for item in images))
         if seed:
             self._turn(seed)
         interrupts = 0
@@ -108,6 +120,10 @@ class HeadsApp(SlashCommands):
                 if should_exit:
                     break
                 continue
+            dropped = image_path_from_text(stripped, self.config.cwd)
+            if dropped is not None:
+                self._add_image(dropped)
+                continue
             try:
                 self._turn(line)
             except KeyboardInterrupt:
@@ -120,7 +136,11 @@ class HeadsApp(SlashCommands):
     # ---- one model turn -------------------------------------------------------
 
     def _turn(self, text: str) -> TurnResult:
-        result = self.agent.ask(text)
+        images = self._pending_images
+        self._pending_images = []
+        if images:
+            self.ui.print_dim("  attached " + "; ".join(describe(item) for item in images))
+        result = self.agent.ask(text, images=images)
         if result.context_tokens:
             self._context_tokens = result.context_tokens
         self._context_window = int(getattr(self.provider, "context_window", 0) or 0) or self._context_window
@@ -146,6 +166,23 @@ class HeadsApp(SlashCommands):
                 self.ui.print_dim("  run /models to list the models your providers can serve")
         self.ui.write_line("")
         return result
+
+    def _add_image(self, path) -> bool:
+        try:
+            attachment = load_image(path, self.config.cwd)
+        except ImageError as exc:
+            self.ui.notice(str(exc), "error")
+            return False
+        total = sum(int(item.get("bytes") or 0) for item in self._pending_images)
+        if len(self._pending_images) >= MAX_IMAGES:
+            self.ui.notice(f"At most {MAX_IMAGES} images per prompt.", "error")
+            return False
+        if total + int(attachment.get("bytes") or 0) > MAX_TOTAL_BYTES:
+            self.ui.notice(f"Images exceed {MAX_TOTAL_BYTES // 1_000_000} MB per prompt.", "error")
+            return False
+        self._pending_images.append(attachment)
+        self.ui.notice(f"Attached {describe(attachment)} to the next prompt.")
+        return True
 
     # ---- context meter --------------------------------------------------------
 
@@ -204,7 +241,7 @@ class HeadsApp(SlashCommands):
             + ("" if connected else "  ·  no API key")
         )
         title = ui.theme.bold(f"Heads CLI {__version__}")
-        mark = terminal_mark() if self.config.ui.get("logo", True) else []
+        mark = terminal_mark() if self.config.ui.get("logo", True) and self.redraw else []
         width = shutil.get_terminal_size((80, 24)).columns
         if mark and width >= MARK_WIDTH + 35:
             # Keep the wordmark beside the mark, the way the README logo reads.
@@ -217,6 +254,18 @@ class HeadsApp(SlashCommands):
             ui.write_line(ui.theme.bold("Heads CLI") + ui.theme.dim(f" {__version__}  ·  {model}"))
         ui.print_dim(f"  workspace  {self.config.cwd}")
         ui.print_dim(f"  session    {self.session.id}  ·  mode {self.agent.policy.mode}")
+        sandbox = sandbox_status(self.config)
+        if sandbox["enabled"]:
+            if sandbox["available"]:
+                network = network_label(
+                    sandbox["network"], sandbox.get("network_enforced", True)
+                )
+                ui.print_dim(
+                    f"  sandbox    {sandbox['backend']}  ·  {sandbox['mode']}"
+                    f"  ·  {network}"
+                )
+            else:
+                ui.notice(f"Sandbox unavailable: {sandbox['detail']}", "warning")
         memories = memory_names(self.config.cwd, self.config.project_root, self.config.home)
         if memories:
             ui.print_dim("  memory     " + ", ".join(memories[:4]))
@@ -232,5 +281,10 @@ class HeadsApp(SlashCommands):
             ui.print_dim(f"  or set env     $env:{env} = \"...\"   then restart")
             ui.print_dim("  or go local    /provider ollama   ·   /provider lmstudio")
             ui.print_dim("  check status   /provider   ·   /routing   ·   /help")
-        ui.print_dim("  / for commands  ·  Ctrl+J newline  ·  Ctrl+C cancel  ·  Ctrl+D exit")
+        hint = "  / for commands  ·  Ctrl+J newline  ·  Ctrl+C cancel  ·  Ctrl+D exit"
+        if width >= len(hint):
+            ui.print_dim(hint)
+        else:
+            ui.print_dim("  / for commands  ·  Ctrl+J newline")
+            ui.print_dim("  Ctrl+C cancel  ·  Ctrl+D exit")
         ui.write_line("")

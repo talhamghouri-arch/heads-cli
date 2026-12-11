@@ -440,6 +440,40 @@ class Spinner:
                 pass
 
 
+def redraw_supported(config_ui: dict, stream: TextIO | None = None) -> bool:
+    """Whether the terminal can erase and redraw the current line.
+
+    ``ui.redraw`` is ``"auto"`` (default), ``True``, or ``False``. Auto mode
+    keeps the live display for real terminals and falls back to plain output
+    when the host renders every write on a new line: the Freebuff Desktop
+    terminal panel does this, so its environment variable is the signal.
+    ``HEADS_NO_ANIMATION`` always forces plain output.
+    """
+    if os.environ.get("HEADS_NO_ANIMATION"):
+        return False
+    setting = config_ui.get("redraw", "auto")
+    if isinstance(setting, str):
+        setting = setting.strip().lower()
+        if setting in ("0", "false", "no", "off", "plain"):
+            setting = False
+        elif setting in ("1", "true", "yes", "on", "rich"):
+            setting = True
+        else:
+            setting = "auto"
+    if setting is False:
+        return False
+    if setting == "auto":
+        if os.environ.get("FREEBUFF_APP_VERSION"):
+            return False
+        if str(os.environ.get("TERM", "")).strip().lower() in ("dumb", "unknown"):
+            return False
+    target = stream if stream is not None else sys.stdout
+    try:
+        return bool(target.isatty())
+    except Exception:
+        return False
+
+
 def terminal_width(default: int = 100) -> int:
     try:
         return max(20, shutil.get_terminal_size().columns)

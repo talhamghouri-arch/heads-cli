@@ -63,9 +63,14 @@ Interactive sessions open with the Heads infinity mark rendered in block charact
 
 ## What it can do
 
-- **Read and edit files.** `read`, `write`, `edit`, `glob`, `grep`, and `list_dir` are path-confined and ignore common build/vendor directories.
+- **Read and edit files.** `read`, `write`, `edit`, `multi_edit`, `notebook_edit`, `glob`, `grep`, and `list_dir` are path-confined and ignore common build/vendor directories. `multi_edit` applies several edits across files after validating all of them.
+- **See images.** `view_image` attaches a local PNG, JPEG, GIF, or WebP to the conversation, so the model can look at a screenshot or mockup it made.
+- **Check the code.** `diagnostics` runs the installed checker (ruff or Python syntax, `node --check`, `tsc --noEmit`, `cargo check`, `go vet`) and returns the real output.
+- **Work in the background.** `shell_background` starts a long command and returns a job id; `shell_output` reads new output and `shell_kill` stops the job and its children.
+- **Ask one question.** `ask_user` asks the user, with short options when the answer is a choice, instead of guessing.
 - **Run commands.** `shell` streams real stdout/stderr into the terminal as the process produces it, with a timeout and bounded output.
-- **Plan and delegate.** `todo_write` maintains a visible plan. For broad requests the model can split independent investigations into one `task` call with up to six read-only subagents, then synthesize their evidence and make edits itself.
+- **Open things.** `open` hands a file, folder, http(s) URL, or installed application to the desktop's default handler. It asks for approval, is denied in `plan`/`readonly`, and returns at once instead of waiting for the app to close.
+- **Plan and delegate.** `todo_write` maintains a visible plan. For broad requests the model can split independent investigations into one `task` call with up to six subagents, then synthesize their reports. Subagents are read-only by default; `allow_edits=true` lets them change files, but they never run shell commands.
 - **Look things up.** `web_fetch` turns a URL into readable text and `web_search` finds pages through DuckDuckGo, so the model can check current docs instead of guessing. Private and loopback addresses are refused by default.
 - **Extend it.** Markdown slash commands, lifecycle hooks, and MCP servers let you add prompts, automation, and external tools without changing Heads.
 - **Show real work.** File writes and edits display the actual computed diff before it is applied; shell output and subagent progress are streamed live. No canned activity feed.
@@ -194,6 +199,90 @@ Modes are a coarse switch. For finer control, add pattern rules under `permissio
 
 Deny rules are a hard boundary: they win over `auto` mode, allowlists, and earlier session grants. Allow rules let a call skip the approval prompt (and can explicitly allow an outside path). Protected paths and dangerous-command patterns still apply first.
 
+## Sandbox
+
+Shell commands can run inside an OS-level sandbox. The policy is deliberately
+small: reads are allowed, writes are limited to the workspace or temp, and
+network access is off unless enabled.
+
+```bash
+heads --sandbox                  # writes workspace + temp
+heads --sandbox read-only        # writes temp only
+heads --sandbox --sandbox-network
+heads --sandbox --sandbox-backend native
+heads --no-sandbox               # override a config file for this run
+```
+
+In the REPL, `/sandbox` shows the current policy; `/sandbox on`, `/sandbox
+read-only`, `/sandbox network on`, `/sandbox backend native`, and `/sandbox off`
+change it for the session. The same fields live in `config.json`:
+
+```json
+{
+  "sandbox": {
+    "mode": "workspace",
+    "network": false,
+    "backend": "auto",
+    "allow_write": [".cache"],
+    "docker_image": "debian:stable-slim"
+  }
+}
+```
+
+| Platform | Backend | Notes |
+| --- | --- | --- |
+| Windows | `native` | Heads' own sandbox. No admin rights, no WSL, no Docker. Writes are confined. Network is not blocked. Shell is `cmd.exe`. |
+| Windows | `docker` | Requires Docker Desktop and a running daemon. Blocks network. |
+| Windows | `wsl` | Default WSL distro with bubblewrap. Blocks network. |
+| Linux | `bwrap` | Recommended; uses user namespaces |
+| macOS | `seatbelt` | Built in, deprecated by Apple but functional |
+
+`backend: "auto"` picks `native` on Windows, then Docker, then WSL with
+bubblewrap. On Linux it picks bubblewrap, and Seatbelt on macOS. If the backend
+is missing, shell calls fail closed with an explanation; they never fall back to
+running unsandboxed. `allow_write` extends the writable set inside the sandbox.
+`network: true` is needed for package installs and remote builds.
+
+### Native Windows backend
+
+`native` needs no administrator. Heads starts each command with a
+write-restricted token that carries the `WRITE RESTRICTED` SID
+(`S-1-5-33`). Windows checks a write twice: once with your normal SIDs, once
+with that SID. Heads adds an access rule for the SID only to the workspace,
+the `allow_write` paths, and the temp directory, then removes the rule when
+the command ends. Reads use your normal access, so the toolchain and system
+files stay readable.
+
+Two limits:
+
+- **Network is not blocked.** Without an administrator firewall rule this
+token cannot stop sockets. The status line says `network not restricted`. Use
+`docker` or `wsl` when network isolation is required.
+- **Reads are not confined.** The command can read every file you can read,
+including credentials outside the workspace. This backend confines writes.
+
+The command runs in the same kind of shell as a normal command (PowerShell when
+available, `cmd` otherwise), so Windows syntax works as usual. The token also
+drops every privilege except `SeChangeNotifyPrivilege` and makes
+`BUILTIN\Administrators` deny-only. An elevated session therefore cannot use
+debug or take-ownership rights inside the sandbox.
+
+The `WRITE RESTRICTED` SID is added to the window station and desktop for the
+duration of a command and then removed, because Windows needs it to start the
+program. The workspace rule stays after a run: it is inert for every process
+that does not carry the SID, and keeping it means a long command never blocks
+another one. A run in read-only mode clears the workspace rule first. A program
+that needs a named shared memory section (some MSYS2 tools from a Git Bash
+`usr/bin`, for example) may fail inside the token. Programs in `System32`,
+Python, and Git for Windows work.
+
+Docker and WSL run the command with `sh -lc`, so Windows PowerShell syntax does
+not apply in those backends. The sandbox covers the Linux view of the
+filesystem; mount or image the toolchain you need. WSL interop is disabled in
+the sandbox so a Windows executable cannot escape the namespace. File tools are
+not routed through the OS sandbox; they are already confined by the permission
+policy and modes.
+
 ## Web access
 
 `web_fetch` and `web_search` are read-only tools. Fetching is enabled by default; configure it under `web`:
@@ -271,6 +360,8 @@ workspace, streams model text and real tool output, shows the exact diff or
 command before an approval, and attaches the active file, selection, and
 diagnostics as labeled untrusted context. Model and permission-mode pickers,
 session resume, and stop are available from the panel and the Command Palette.
+The Image button, clipboard paste, and drag-and-drop attach screenshots to the
+next message; thumbnails are previewed before sending.
 
 The bridge keeps stdout protocol-only, sanitizes all text, caps tool arguments,
 and treats editor context as data rather than instructions. Cancelling a turn
@@ -291,6 +382,29 @@ A context meter sits at the right of the line above the prompt:
 ```
 
 `Ctrl+G`, `/context`, or a left click on that line opens a breakdown of prompt tokens, completion tokens, window size, message count, and the active model. Mouse reporting is enabled only while the prompt is active; set `ui.mouse` to `false` (or `HEADS_NO_MOUSE=1`) to keep click-drag text selection working without Shift.
+
+Some terminals render each write on a new line instead of moving the cursor, so a live redraw would repeat text. Heads detects the Freebuff Desktop terminal panel and switches to plain mode there: every line is printed once, with no spinner, no context meter, and the compact banner. Force it with `ui.redraw` (`auto` by default, or `true`/`false`) or `HEADS_NO_ANIMATION=1`.
+
+## Images
+
+Attach screenshots, diagrams, or UI mockups to a prompt. Heads accepts PNG,
+JPEG, GIF, and WebP up to 4 MB each and 12 MB per message.
+
+```bash
+heads --image shot.png "why is this layout broken?"
+heads -p --image before.png --image after.png "what changed?"
+```
+
+In the interactive UI, type `/image PATH` or drag an image file onto the
+terminal; the next prompt sends it. `/images` lists what is queued and
+`/clear-images` removes it. In the VS Code panel, use the Image button, paste
+from the clipboard, or drop a file onto the chat.
+
+Attachments are stored with the user message in the session transcript as
+base64 with a media type, converted to each provider's native image block at
+request time, and counted against the context meter. The token estimate uses a
+conservative fixed cost per image; providers report the real usage. Text-only
+models reject image requests with the provider's own error.
 
 ## Subagents
 
@@ -314,6 +428,7 @@ The main agent reads the reports, checks disputed claims, and performs all edits
 | `heads` | Start the interactive REPL |
 | `heads "prompt"` | Start with an initial request |
 | `heads -p "..."` | Headless: print the final answer |
+| `--image PATH` | Attach an image (repeatable) to the prompt |
 | `heads --json -p "..."` | Headless JSON with usage, tool counts, and errors |
 | `--resume ID`, `-c` | Resume a saved or the most recent session |
 | `--list-models` | List models exposed by the configured endpoint |
@@ -324,6 +439,7 @@ The main agent reads the reports, checks disputed claims, and performs all edits
 | `/models` | List selectable models from every configured provider, numbered for `/model <n>` |
 | `/api [provider]` | Paste a key; detect the provider, verify, save, and switch |
 | `/undo [count] [--force]` | Restore file checkpoints |
+| `/sandbox [on\|off\|read-only\|network on\|off]` | Show or change OS sandboxing for shell commands |
 | `/commands`, `/hooks`, `/mcp` | Inspect custom commands, lifecycle hooks, and MCP servers |
 | `/diff`, `/cost`, `/compact`, `/memory` | Inspect changes, usage, context, and project instructions |
 
@@ -337,9 +453,10 @@ Heads reads `HEADS.md`, `AGENTS.md`, and `CLAUDE.md` from the workspace and its 
 
 ## Security model
 
-This is a coding agent, not an OS sandbox. Shell commands run with your privileges, and `auto` mode can change files without asking. The built-in protections are:
+This is a coding agent. When the sandbox is enabled, shell subprocesses are OS-isolated; when it is off, they run with your privileges, and `auto` mode can change files without asking. The built-in protections are:
 
 - Workspace path confinement, including symlink resolution for file tools and discovery results; leaving the workspace requires an explicit approval
+- Optional OS sandbox for shell commands: bubblewrap on Linux, Seatbelt on macOS, Docker on Windows; fail-closed when the backend is unavailable
 - Protected `.git` and `.heads` directories by default
 - Exact diff previews before edits, with approvals when configured
 - Secret environment variables scrubbed from child processes by default

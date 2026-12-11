@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fnmatch
+import json
 import os
 import re
 from pathlib import Path
@@ -216,6 +217,172 @@ def edit_tool(ctx: ToolContext, args: dict[str, Any]) -> ToolOutput:
 def _preview_edit(ctx: ToolContext, args: dict[str, Any]) -> tuple[str, str]:
     _, _, _, diff = _edit_core(ctx, args, apply=False)
     return f"Edit {ctx.relative(ctx.path(str(args.get('path') or '')))}", diff
+
+
+def multi_edit_tool(ctx: ToolContext, args: dict[str, Any]) -> ToolOutput:
+    edits = args.get("edits")
+    if not isinstance(edits, list) or not edits:
+        raise ValueError("edits must be a non-empty array")
+    if len(edits) > 50:
+        raise ValueError("at most 50 edits per call")
+    staged: dict[Path, str] = {}
+    originals: dict[Path, str] = {}
+    order: list[Path] = []
+    replacements = 0
+    for index, item in enumerate(edits):
+        if not isinstance(item, dict):
+            raise ValueError(f"edits[{index}] must be an object")
+        path = ctx.path(str(item.get("path") or ""))
+        if not path.exists():
+            raise FileNotFoundError(f"edits[{index}]: no such file: {item.get('path')} (use write for new files)")
+        if path.is_dir():
+            raise IsADirectoryError(f"edits[{index}]: {item.get('path')} is a directory")
+        if path not in staged:
+            before = read_text_raw(path, strict=True)
+            staged[path] = before
+            originals[path] = before
+            order.append(path)
+        current = staged[path]
+        old = item.get("old_string")
+        new = item.get("new_string")
+        if not isinstance(old, str) or not isinstance(new, str):
+            raise ValueError(f"edits[{index}].old_string and new_string must be strings")
+        if not old:
+            raise ValueError(f"edits[{index}].old_string must not be empty")
+        if old == new:
+            raise ValueError(f"edits[{index}]: old_string and new_string are identical")
+        if len(old) > 200_000 or len(new) > 200_000:
+            raise ValueError(f"edits[{index}] is too large")
+        old, new = _expand_edit_strings(current, old, new)
+        count = current.count(old)
+        if count == 0:
+            raise ValueError(f"edits[{index}]: old_string was not found in {ctx.relative(path)}")
+        replace_all = bool(item.get("replace_all", False))
+        if count > 1 and not replace_all:
+            raise ValueError(
+                f"edits[{index}]: old_string occurs {count} times in {ctx.relative(path)}; "
+                "add context or set replace_all=true"
+            )
+        staged[path] = current.replace(old, new) if replace_all else current.replace(old, new, 1)
+        replacements += count if replace_all else 1
+    changed = [path for path in order if staged[path] != originals[path]]
+    if not changed:
+        return ToolOutput(text="No change: every edit was already applied.", display="Multi-edit (unchanged)")
+    diffs: list[str] = []
+    for path in changed:
+        rel = ctx.relative(path)
+        diffs.append(unified_diff(originals[path], staged[path], rel))
+        checkpoint = ctx.session.begin_checkpoint(path, "edit")
+        try:
+            write_text_raw(path, staged[path])
+        finally:
+            ctx.session.finish_checkpoint(checkpoint, path)
+    rels = [ctx.relative(path) for path in changed]
+    body = "\n".join(diffs)
+    return ToolOutput(
+        text=(
+            f"Edited {len(rels)} file(s) with {replacements} replacement(s):\n"
+            + "\n".join(rels)
+        ),
+        display=f"Edited {len(rels)} files ({replacements} changes)",
+        diff=body,
+        detail=body,
+        data={"paths": rels},
+    )
+
+
+def _preview_multi_edit(ctx: ToolContext, args: dict[str, Any]) -> tuple[str, str]:
+    edits = args.get("edits")
+    if not isinstance(edits, list):
+        return "Multi-edit", "edits must be an array"
+    lines = []
+    for index, item in enumerate(edits[:20]):
+        if isinstance(item, dict):
+            lines.append(f"{index + 1}. {item.get('path', '')}")
+    if len(edits) > 20:
+        lines.append(f"... {len(edits) - 20} more edits")
+    return f"Edit {len(edits)} file(s) in one call", "\n".join(lines)
+
+
+def _notebook_source(text: str) -> list[str]:
+    """nbformat stores source as a list of lines that keep their newlines."""
+    return text.splitlines(keepends=True)
+
+
+def notebook_edit_tool(ctx: ToolContext, args: dict[str, Any]) -> ToolOutput:
+    path = ctx.path(str(args.get("path") or ""))
+    if not path.exists():
+        raise FileNotFoundError(f"no such notebook: {args.get('path')}")
+    if path.is_dir():
+        raise IsADirectoryError(f"{args.get('path')} is a directory")
+    before = read_text_raw(path, strict=True)
+    try:
+        data = json.loads(before)
+    except ValueError as exc:
+        raise ValueError(f"not a valid notebook: {exc}") from None
+    cells = data.get("cells") if isinstance(data, dict) else None
+    if not isinstance(cells, list):
+        raise ValueError("this file is not a notebook (no cells array)")
+    action = str(args.get("action") or "replace")
+    try:
+        index = int(args.get("cell_index", 0))
+    except (TypeError, ValueError):
+        raise ValueError("cell_index must be an integer") from None
+    source = args.get("source")
+    cell_type = str(args.get("cell_type") or "code")
+    if action == "insert":
+        if not isinstance(source, str) or not source.strip():
+            raise ValueError("source is required for insert")
+        if cell_type not in ("code", "markdown", "raw"):
+            raise ValueError("cell_type must be code, markdown, or raw")
+        if not 0 <= index <= len(cells):
+            raise ValueError(f"cell_index must be between 0 and {len(cells)}")
+        cell: dict[str, Any] = {
+            "cell_type": cell_type,
+            "metadata": {},
+            "source": _notebook_source(source),
+        }
+        if cell_type == "code":
+            cell.update({"execution_count": None, "outputs": []})
+        cells.insert(index, cell)
+    elif action == "delete":
+        if not 0 <= index < len(cells):
+            raise ValueError(f"cell_index must be between 0 and {len(cells) - 1}")
+        cells.pop(index)
+    elif action == "replace":
+        if not isinstance(source, str):
+            raise ValueError("source is required for replace")
+        if not 0 <= index < len(cells):
+            raise ValueError(f"cell_index must be between 0 and {len(cells) - 1}")
+        cells[index]["source"] = _notebook_source(source)
+    else:
+        raise ValueError("action must be replace, insert, or delete")
+    after = json.dumps(data, indent=1, ensure_ascii=False)
+    if not after.endswith("\n"):
+        after += "\n"
+    rel = ctx.relative(path)
+    if after == before:
+        return ToolOutput(text=f"No change: {rel} already has that content.", display=f"Notebook {rel} (unchanged)")
+    checkpoint = ctx.session.begin_checkpoint(path, "edit")
+    try:
+        write_text_raw(path, after)
+    finally:
+        ctx.session.finish_checkpoint(checkpoint, path)
+    diff = unified_diff(before, after, rel)
+    return ToolOutput(
+        text=f"{action.capitalize()}d cell {index} in {rel} ({len(cells)} cells now).",
+        display=f"Notebook {rel} ({action} cell {index})",
+        diff=diff,
+        detail=diff,
+        data={"path": rel, "cells": len(cells)},
+    )
+
+
+def _preview_notebook(ctx: ToolContext, args: dict[str, Any]) -> tuple[str, str]:
+    return (
+        f"{str(args.get('action') or 'replace').capitalize()} notebook cell {args.get('cell_index', 0)}",
+        f"{args.get('path', '')}: {str(args.get('source', ''))[:300]}",
+    )
 
 
 def glob_tool(ctx: ToolContext, args: dict[str, Any]) -> ToolOutput:
@@ -442,6 +609,55 @@ TOOLS = [
         },
         handler=edit_tool,
         preview_handler=_preview_edit,
+    ),
+    Tool(
+        name="multi_edit",
+        description=(
+            "Apply several exact string replacements across one or more files in a single call. Each edit needs "
+            "path, old_string, and new_string. Every edit is validated before anything is written."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "edits": {
+                    "type": "array",
+                    "maxItems": 50,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string", "description": "Workspace-relative file path"},
+                            "old_string": {"type": "string", "description": "Exact text to replace"},
+                            "new_string": {"type": "string", "description": "Replacement text"},
+                            "replace_all": {"type": "boolean", "description": "Replace every occurrence (default false)"},
+                        },
+                        "required": ["path", "old_string", "new_string"],
+                    },
+                }
+            },
+            "required": ["edits"],
+        },
+        handler=multi_edit_tool,
+        preview_handler=_preview_multi_edit,
+    ),
+    Tool(
+        name="notebook_edit",
+        description=(
+            "Change a Jupyter notebook (.ipynb) cell: replace its source, insert a new cell, or delete a cell. "
+            "The notebook JSON is kept valid. Read the notebook first to see cell indexes."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Workspace-relative .ipynb path"},
+                "action": {"type": "string", "enum": ["replace", "insert", "delete"]},
+                "cell_index": {"type": "integer", "description": "0-based cell index (insert accepts the length)"},
+                "source": {"type": "string", "description": "New cell source"},
+                "cell_type": {"type": "string", "enum": ["code", "markdown", "raw"], "description": "For insert (default code)"},
+            },
+            "required": ["path", "action"],
+        },
+        handler=notebook_edit_tool,
+        preview_handler=_preview_notebook,
     ),
     Tool(
         name="glob",

@@ -56,11 +56,19 @@ class LLMResponse:
 
 
 class ProviderError(Exception):
-    def __init__(self, message: str, status: int | None = None, retryable: bool = False):
+    def __init__(
+        self,
+        message: str,
+        status: int | None = None,
+        retryable: bool = False,
+        retry_after: float | None = None,
+    ):
         super().__init__(message)
         self.message = message
         self.status = status
         self.retryable = retryable
+        # Seconds the provider asked us to wait (Retry-After), if it said.
+        self.retry_after = retry_after
 
 
 class Provider(ABC):

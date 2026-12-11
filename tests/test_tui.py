@@ -264,5 +264,99 @@ class CustomCommandDispatchTests(unittest.TestCase):
             self.assertEqual(provider.calls[-1][-1]["content"], "Review this change:\nsrc/app.py")
 
 
+class ImageCommandTests(unittest.TestCase):
+    def test_image_command_queues_and_sends(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app, _ = build_app(tmp)
+            png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+            (app.config.cwd / "shot.png").write_bytes(png)
+            with contextlib.redirect_stdout(io.StringIO()):
+                app._slash("/image shot.png")
+                app._slash("/images")
+            self.assertEqual(len(app._pending_images), 1)
+            self.assertEqual(app._pending_images[0]["name"], "shot.png")
+            buffer = io.StringIO()
+            with contextlib.redirect_stdout(buffer):
+                app._turn("what is this")
+            message = app.agent.provider.calls[-1][0]
+            self.assertEqual(message["role"], "user")
+            self.assertEqual(len(message["images"]), 1)
+            self.assertEqual(app._pending_images, [])
+            self.assertEqual(app.session.messages[0]["images"][0]["name"], "shot.png")
+
+    def test_clear_images_empties_the_queue(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app, _ = build_app(tmp)
+            png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+            (app.config.cwd / "shot.png").write_bytes(png)
+            with contextlib.redirect_stdout(io.StringIO()):
+                app._slash("/image shot.png")
+                app._slash("/clear-images")
+            self.assertEqual(app._pending_images, [])
+
+    def test_image_command_rejects_a_missing_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app, _ = build_app(tmp)
+            buffer = io.StringIO()
+            with contextlib.redirect_stdout(buffer):
+                app._slash("/image nope.png")
+            self.assertIn("image not found", buffer.getvalue())
+            self.assertEqual(app._pending_images, [])
+
+    def test_dropped_image_path_is_attached(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app, _ = build_app(tmp)
+            png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+            (app.config.cwd / "shot.png").write_bytes(png)
+            with mock.patch.object(app.reader, "read", side_effect=["shot.png", "/exit"]):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    app.run()
+            self.assertEqual(len(app.session.messages), 0)
+            self.assertEqual(len(app._pending_images), 1)
+            self.assertEqual(app._pending_images[0]["name"], "shot.png")
+
+
+class SandboxCommandTests(unittest.TestCase):
+    def test_toggle_and_options(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app, _ = build_app(tmp)
+            with contextlib.redirect_stdout(io.StringIO()):
+                app._slash("/sandbox on")
+            self.assertEqual(app.config.raw["sandbox"]["mode"], "workspace")
+            with contextlib.redirect_stdout(io.StringIO()):
+                app._slash("/sandbox read-only")
+                app._slash("/sandbox network on")
+                app._slash("/sandbox backend docker")
+            self.assertEqual(app.config.raw["sandbox"]["mode"], "read-only")
+            self.assertTrue(app.config.raw["sandbox"]["network"])
+            self.assertEqual(app.config.raw["sandbox"]["backend"], "docker")
+            with contextlib.redirect_stdout(io.StringIO()):
+                app._slash("/sandbox off")
+            self.assertEqual(app.config.raw["sandbox"]["mode"], "off")
+
+    def test_status_reports_the_backend_and_network(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app, _ = build_app(tmp)
+            buffer = io.StringIO()
+            with contextlib.redirect_stdout(buffer):
+                app._slash("/sandbox workspace")
+            text = buffer.getvalue()
+            self.assertIn("sandbox", text)
+            self.assertIn("mode", text)
+            self.assertIn("network", text)
+            # The native Windows backend cannot block network access.
+            self.assertTrue(
+                "blocked" in text or "allowed" in text or "not restricted" in text
+            )
+
+    def test_bad_usage_is_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app, _ = build_app(tmp)
+            buffer = io.StringIO()
+            with contextlib.redirect_stdout(buffer):
+                app._slash("/sandbox maybe")
+            self.assertIn("usage: /sandbox", buffer.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

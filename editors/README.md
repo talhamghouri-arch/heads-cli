@@ -33,7 +33,7 @@ returns JSON-RPC errors for unknown requests.
 | Method | Params | Result |
 | --- | --- | --- |
 | `initialize` | none | `server`, `protocolVersion`, `workspace`, `capabilities`, `permissionModes`, `commands`, `state` |
-| `chat/send` | `text`, optional `context` | `turnId`, `sessionId` (returns immediately) |
+| `chat/send` | `text`, optional `context`, optional `images` | `turnId`, `sessionId` (returns immediately) |
 | `chat/cancel` | none | `cancelled` |
 | `chat/state` | none | Current state |
 | `session/new` | none | New state |
@@ -77,6 +77,28 @@ instructions past the system prompt.
 
 Line numbers are zero-based in the selection and one-based in diagnostics; the
 bridge prints them as line ranges in the prompt.
+
+### Images
+
+`chat/send` accepts up to six `images`. Each is `{name, mediaType, data}` where
+`data` is base64 (a `data:` URL is also accepted). `mediaType` is optional when
+the bytes carry a PNG, JPEG, GIF, or WebP signature. Limits are 4 MB per image
+and 12 MB per message; a violation returns `-32602` with a message suitable for
+showing to the user.
+
+```json
+{
+  "text": "why is this layout broken?",
+  "images": [
+    {"name": "shot.png", "mediaType": "image/png", "data": "iVBORw0KGgo..."}
+  ]
+}
+```
+
+Text may be empty when at least one image is present. Attachments are stored on
+the user message and converted to the provider's native image block at request
+time. `session/history` returns `imageNames` for user messages and never echoes
+base64 data.
 
 ## Notifications
 

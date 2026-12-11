@@ -180,7 +180,7 @@ class Session:
                 pass
 
     def append(self, message: dict[str, Any]) -> dict[str, Any]:
-        allowed = {"role", "content", "tool_calls", "tool_call_id", "name"}
+        allowed = {"role", "content", "tool_calls", "tool_call_id", "name", "images"}
         clean = {key: value for key, value in message.items() if key in allowed}
         if clean.get("role") not in ("user", "assistant", "tool"):
             raise SessionError("message role must be user, assistant, or tool")
@@ -190,9 +190,14 @@ class Session:
         if clean["role"] != "tool":
             clean.pop("tool_call_id", None)
             clean.pop("name", None)
+        if clean["role"] != "user" or not isinstance(clean.get("images"), list):
+            clean.pop("images", None)
         self.messages.append(clean)
         if clean["role"] == "user" and not self.data.get("title"):
             title = re.sub(r"\s+", " ", str(clean.get("content") or "")).strip()
+            if not title and clean.get("images"):
+                count = len(clean["images"])
+                title = f"[{count} image{'s' if count != 1 else ''}]"
             self.data["title"] = title[:72]
         self.save()
         return clean
@@ -383,7 +388,11 @@ class Session:
             role = message.get("role")
             content = str(message.get("content") or "")
             tool_calls = message.get("tool_calls") or []
+            images = message.get("images") or []
             if role == "user":
+                if images:
+                    labels = ", ".join(str(item.get("name") or "image") for item in images)
+                    content = (content + f"\n\n[{len(images)} image attachment(s): {labels}]").strip()
                 lines.extend(["## User", "", content, ""])
             elif role == "assistant":
                 lines.extend(["## Assistant", "", content, ""])

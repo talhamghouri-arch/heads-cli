@@ -333,7 +333,10 @@ class ChatViewProvider {
           this.restoreHistory();
           break;
         case 'send':
-          await this.send(String(message.text || ''));
+          await this.send(
+            String(message.text || ''),
+            Array.isArray(message.images) ? message.images : []
+          );
           break;
         case 'cancel':
           await this.cancel();
@@ -368,12 +371,14 @@ class ChatViewProvider {
     }
   }
 
-  async send(text) {
-    if (!text.trim()) return;
+  async send(text, images) {
+    const hasImages = Array.isArray(images) && images.length > 0;
+    if (!text.trim() && !hasImages) return;
     const active = await ensureBridge();
     const context = collectContext();
     const params = { text };
     if (context) params.context = context;
+    if (hasImages) params.images = images;
     await active.request('chat/send', params);
   }
 
@@ -519,6 +524,27 @@ class ChatViewProvider {
     padding: 6px;
     border-radius: 4px;
   }
+  .attachments { display: flex; flex-wrap: wrap; gap: 6px; }
+  .attachment {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    border: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.3));
+    border-radius: 4px;
+    padding: 2px 4px;
+    font-size: 10px;
+    max-width: 100%;
+  }
+  .attachment img { width: 28px; height: 28px; object-fit: cover; border-radius: 3px; }
+  .attachment span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 120px; }
+  .attachment button { padding: 0 4px; font-size: 10px; background: transparent; color: inherit; }
+  .bubble .thumbs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 4px; }
+  .bubble .thumbs img {
+    max-width: 120px;
+    max-height: 90px;
+    border-radius: 3px;
+    border: 1px solid rgba(128,128,128,0.35);
+  }
   .actions { display: flex; gap: 6px; flex-wrap: wrap; }
   button {
     font-family: inherit;
@@ -542,6 +568,7 @@ class ChatViewProvider {
     gap: 4px;
   }
   #composer { display: flex; gap: 6px; align-items: flex-end; }
+  #attach { flex: 0 0 auto; align-self: stretch; }
   textarea {
     flex: 1;
     resize: none;
@@ -572,11 +599,14 @@ class ChatViewProvider {
 <div id="typing">working...</div>
 <footer>
   <div id="status"><span id="rate"></span><span id="context"></span><span class="meter" id="meter"><span></span></span></div>
+  <div id="attachments" class="attachments"></div>
   <div id="composer">
+    <button id="attach" class="secondary" title="Attach images (or paste/drop them)">Image</button>
     <textarea id="input" rows="2" placeholder="Ask Heads about this workspace"></textarea>
     <button id="send">Send</button>
     <button id="stop" class="danger" disabled>Stop</button>
   </div>
+  <input id="file" type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>
 </footer>
 <script nonce="${nonce}">
 (function () {
@@ -586,6 +616,9 @@ class ChatViewProvider {
   const send = document.getElementById('send');
   const stop = document.getElementById('stop');
   const typing = document.getElementById('typing');
+  const attachButton = document.getElementById('attach');
+  const fileInput = document.getElementById('file');
+  const tray = document.getElementById('attachments');
   const modelChip = document.getElementById('model');
   const modeChip = document.getElementById('mode');
   const rate = document.getElementById('rate');
@@ -596,6 +629,9 @@ class ChatViewProvider {
   let streamBubble = null;
   let streamText = '';
   let lastNotice = { text: '', at: 0 };
+  let pendingImages = [];
+  const MAX_IMAGES = 6;
+  const MAX_IMAGE_BYTES = 4000000;
   const toolCards = new Map();
 
   function el(tag, cls, text) {
@@ -848,9 +884,12 @@ class ChatViewProvider {
 
   function renderHistory(messages) {
     messages.forEach(function (item) {
-      if (!item || !item.content) return;
+      if (!item) return;
+      const hasImages = item.imageNames && item.imageNames.length;
+      if (!item.content && !hasImages) return;
       if (item.role === 'user') {
-        addRow('you', item.content, 'user');
+        const bubble = addRow('you', item.content || '', 'user');
+        if (hasImages) addNameStrip(bubble, item.imageNames);
       } else if (item.role === 'assistant') {
         addRow('heads', item.content, 'assistant');
       }
@@ -858,17 +897,132 @@ class ChatViewProvider {
     scroll(true);
   }
 
+  function addNameStrip(bubble, names) {
+    const strip = el('div', 'attachments');
+    names.forEach(function (name) {
+      strip.appendChild(el('div', 'attachment', name));
+    });
+    bubble.insertBefore(strip, bubble.firstChild);
+  }
+
+  function addThumbs(bubble, items) {
+    const strip = el('div', 'thumbs');
+    items.forEach(function (item) {
+      const img = document.createElement('img');
+      img.src = item.dataUrl;
+      img.alt = item.name;
+      strip.appendChild(img);
+    });
+    bubble.insertBefore(strip, bubble.firstChild);
+  }
+
+  function formatSize(size) {
+    if (size >= 1000000) return (Math.round(size / 100000) / 10) + ' MB';
+    if (size >= 1000) return Math.round(size / 1000) + ' KB';
+    return size + ' B';
+  }
+
+  function renderTray() {
+    tray.textContent = '';
+    pendingImages.forEach(function (item, index) {
+      const chip = el('div', 'attachment');
+      const thumb = document.createElement('img');
+      thumb.src = item.dataUrl;
+      thumb.alt = item.name;
+      chip.appendChild(thumb);
+      const label = el('span', '', item.name + ' (' + formatSize(item.bytes) + ')');
+      label.title = item.name;
+      chip.appendChild(label);
+      const remove = el('button', '', 'x');
+      remove.title = 'Remove image';
+      remove.addEventListener('click', function () {
+        pendingImages.splice(index, 1);
+        renderTray();
+      });
+      chip.appendChild(remove);
+      tray.appendChild(chip);
+    });
+    tray.style.display = pendingImages.length ? 'flex' : 'none';
+  }
+
+  function addFiles(files) {
+    Array.prototype.slice.call(files || []).forEach(function (file) {
+      if (!file || !/^image\\/(png|jpeg|gif|webp)$/.test(file.type)) {
+        notice('Only PNG, JPEG, GIF, or WebP images can be attached.', 'warning');
+        return;
+      }
+      if (pendingImages.length >= MAX_IMAGES) {
+        notice('At most ' + MAX_IMAGES + ' images per message.', 'warning');
+        return;
+      }
+      if (file.size > MAX_IMAGE_BYTES) {
+        notice(file.name + ' is larger than 4 MB.', 'error');
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = function () {
+        const result = String(reader.result || '');
+        const comma = result.indexOf(',');
+        if (comma < 0) return;
+        pendingImages.push({
+          name: file.name || 'image',
+          mediaType: file.type,
+          data: result.slice(comma + 1),
+          bytes: file.size,
+          dataUrl: result,
+        });
+        renderTray();
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
   function submit() {
     const text = input.value;
-    if (!text.trim() || status.busy) return;
+    if ((!text.trim() && !pendingImages.length) || status.busy) return;
+    const outbound = pendingImages.map(function (item) {
+      return { name: item.name, mediaType: item.mediaType, data: item.data };
+    });
+    const shown = pendingImages.slice();
     input.value = '';
-    addRow('you', text.trim(), 'user');
+    input.style.height = 'auto';
+    const bubble = addRow('you', text.trim(), 'user');
+    if (shown.length) addThumbs(bubble, shown);
+    pendingImages = [];
+    renderTray();
     finishStream();
-    vscode.postMessage({ type: 'send', text: text });
+    vscode.postMessage({ type: 'send', text: text, images: outbound });
   }
 
   send.addEventListener('click', submit);
   stop.addEventListener('click', function () { vscode.postMessage({ type: 'cancel' }); });
+  attachButton.addEventListener('click', function () { fileInput.click(); });
+  fileInput.addEventListener('change', function () {
+    addFiles(fileInput.files);
+    fileInput.value = '';
+  });
+  ['dragover', 'drop'].forEach(function (name) {
+    document.addEventListener(name, function (event) {
+      if (!event.dataTransfer) return;
+      event.preventDefault();
+      if (name === 'drop') addFiles(event.dataTransfer.files);
+    });
+  });
+  input.addEventListener('paste', function (event) {
+    const data = event.clipboardData;
+    if (!data) return;
+    const files = [];
+    Array.prototype.slice.call(data.items || []).forEach(function (item) {
+      if (item.kind === 'file') {
+        const file = item.getAsFile();
+        if (file) files.push(file);
+      }
+    });
+    if (files.length) {
+      event.preventDefault();
+      addFiles(files);
+    }
+  });
   modelChip.addEventListener('click', function () { vscode.postMessage({ type: 'pickModel' }); });
   modeChip.addEventListener('click', function () { vscode.postMessage({ type: 'pickMode' }); });
   document.getElementById('new').addEventListener('click', function () {
@@ -894,6 +1048,7 @@ class ChatViewProvider {
 
   setBusy(false);
   updateHeader();
+  renderTray();
   vscode.postMessage({ type: 'ready' });
 })();
 </script>

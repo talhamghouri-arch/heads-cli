@@ -4,14 +4,48 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import unittest
 from unittest import mock
 
 from heads.ui import lineedit
 from heads.ui.lineedit import LineBuffer, LineReader, layout, read_secret
 from heads.ui.logo import MARK_LINES, MARK_WIDTH, terminal_mark
-from heads.ui.render import StreamRenderer, Theme, inline_markdown, print_diff, sanitize
+from heads.ui.render import (
+    StreamRenderer,
+    Theme,
+    inline_markdown,
+    print_diff,
+    redraw_supported,
+    sanitize,
+)
 from heads.ui.summary import tool_line
+
+
+class RedrawSupportTests(unittest.TestCase):
+    def test_desktop_panel_uses_plain_mode(self):
+        with mock.patch.dict(os.environ, {"FREEBUFF_APP_VERSION": "0.0.211"}, clear=True):
+            self.assertFalse(redraw_supported({}))
+
+    def test_override_and_dumb_terminal(self):
+        stream = mock.Mock()
+        stream.isatty.return_value = True
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertTrue(redraw_supported({"redraw": True}, stream))
+            self.assertFalse(redraw_supported({"redraw": False}, stream))
+        with mock.patch.dict(os.environ, {"HEADS_NO_ANIMATION": "1"}, clear=True):
+            self.assertFalse(redraw_supported({"redraw": True}, stream))
+        with mock.patch.dict(os.environ, {"TERM": "dumb"}, clear=True):
+            self.assertFalse(redraw_supported({}, stream))
+
+    def test_plain_renderer_prints_each_line_once(self):
+        out = io.StringIO()
+        renderer = StreamRenderer(Theme(False), stream=out)
+        renderer.animate = False
+        for chunk in ("hel", "lo wor", "ld", "\n", "second", "\n"):
+            renderer.feed(chunk)
+        renderer.finish()
+        self.assertEqual(out.getvalue(), "hello world\nsecond\n")
 
 
 class BufferTests(unittest.TestCase):

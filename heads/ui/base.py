@@ -30,6 +30,10 @@ class UI:
         """Return 'yes', 'no', or 'always'. Non-interactive UIs return 'no'."""
         return "no"
 
+    def request_question(self, question: str, options: list[str]) -> str:
+        """Return the user's answer to a question. Non-interactive UIs return ''."""
+        return ""
+
     def tool_result(self, name: str, output: ToolOutput) -> None:
         pass
 

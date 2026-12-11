@@ -16,7 +16,14 @@ from .prompt import build_system_prompt
 from .protocol import PromptedStreamFilter, parse_prompted
 from .providers.base import LLMResponse, Provider, ProviderError, ToolCall, Usage
 from .session import Session
-from .tools import ToolContext, ToolOutput, ToolRegistry, default_registry, read_only_registry
+from .tools import (
+    ToolContext,
+    ToolOutput,
+    ToolRegistry,
+    default_registry,
+    edit_registry,
+    read_only_registry,
+)
 from .tools.base import Tool
 from .ui.base import NullUI, UI
 from .util import estimate_tokens
@@ -75,7 +82,8 @@ class MemorySession:
         pass
 
     def begin_checkpoint(self, path: Path, tool: str) -> dict[str, Any]:
-        raise RuntimeError("subagents are read-only")
+        # Subagents do not write session checkpoints; /undo cannot reach them.
+        return {"path": str(path), "tool": tool}
 
     def finish_checkpoint(self, checkpoint: dict[str, Any], path: Path) -> None:
         pass
@@ -120,6 +128,7 @@ class Agent:
             session=session,
             policy=policy,
             subagent_runner=self.run_subagent,
+            ask_user=self.ui.request_question,
             cancel_event=cancel_event,
         )
         self.tool_context = ctx
@@ -141,15 +150,23 @@ class Agent:
             raise KeyboardInterrupt
         self.ui.assistant_delta(text)
 
-    def ask(self, user_text: str, max_turns: int | None = None) -> TurnResult:
+    def ask(
+        self,
+        user_text: str,
+        max_turns: int | None = None,
+        images: list[dict[str, Any]] | None = None,
+    ) -> TurnResult:
         started = time.monotonic()
         result = TurnResult()
         max_turns = int(max_turns or self.config.agent.get("max_turns", 80))
         self._repeat_signature = None
         self._repeat_count = 0
         self.repair_history()
-        if user_text.strip():
-            self.session.append({"role": "user", "content": user_text})
+        if user_text.strip() or images:
+            message: dict[str, Any] = {"role": "user", "content": user_text}
+            if images:
+                message["images"] = images
+            self.session.append(message)
 
         todos = self.session.data.get("todos") or []
         self._system_stamp: tuple[str, str, str, str] | None = None
@@ -285,6 +302,17 @@ class Agent:
                             result.duration = time.monotonic() - started
                             return result
                         self._append_tool(call, output.text)
+                        image = output.data.get("image") if isinstance(output.data, dict) else None
+                        if isinstance(image, dict) and image.get("data"):
+                            # Put the pixels in a user message so the next
+                            # request carries a real image block.
+                            self.session.append(
+                                {
+                                    "role": "user",
+                                    "content": f"[Image from {call.name}: {image.get('name', 'image')}]",
+                                    "images": [image],
+                                }
+                            )
                         completed.add(call.id)
                         result.tool_calls += 1
                 except KeyboardInterrupt:
@@ -536,10 +564,10 @@ class Agent:
 
     # ---- subagents ------------------------------------------------------------
 
-    def run_subagent(self, description: str, prompt: str) -> str:
+    def run_subagent(self, description: str, prompt: str, edits: bool = False) -> str:
         policy = PermissionPolicy(
             cwd=self.config.cwd,
-            mode="readonly",
+            mode="edits" if edits else "readonly",
             allow=self.config.permissions.get("allow") or [],
             deny=self.config.permissions.get("deny") or [],
             extra_paths=self.config.permissions.get("extra_paths") or [],
@@ -550,7 +578,7 @@ class Agent:
         session = MemorySession(self.config.cwd)
         child = Agent(
             provider=self.provider,
-            registry=read_only_registry(self.config),
+            registry=edit_registry(self.config) if edits else read_only_registry(self.config),
             policy=policy,
             session=session,
             config=self.config,

@@ -67,7 +67,12 @@ def open_sse(
             raw = ""
         message = f"HTTP {exc.code}: {_extract_error(raw)}{auth_error_hint(exc.code, env_name)}"
         retryable = exc.code in (408, 409, 425, 429, 500, 502, 503, 504, 529)
-        raise ProviderError(message, status=exc.code, retryable=retryable) from None
+        raise ProviderError(
+            message,
+            status=exc.code,
+            retryable=retryable,
+            retry_after=_retry_after(exc.headers),
+        ) from None
     except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError) as exc:
         reason = getattr(exc, "reason", exc)
         raise ProviderError(f"connection failed: {reason}", retryable=True) from None
@@ -107,8 +112,20 @@ def is_json_response(response) -> bool:
     return "text/event-stream" not in content_type and "json" in content_type
 
 
-def sleep_before_retry(attempt: int) -> None:
-    time.sleep(min(8.0, 0.7 * (2**attempt)))
+def _retry_after(headers) -> float | None:
+    raw = (headers.get("Retry-After") or "").strip() if headers else ""
+    try:
+        seconds = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return min(max(seconds, 0.0), 120.0)
+
+
+def sleep_before_retry(attempt: int, retry_after: float | None = None) -> None:
+    wait = min(8.0, 0.7 * (2**attempt))
+    if retry_after:
+        wait = max(wait, retry_after)
+    time.sleep(wait)
 
 
 def read_json_response(response) -> dict:

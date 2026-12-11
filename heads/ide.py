@@ -24,8 +24,10 @@ from .agent import create_agent
 from .commands import discover_commands
 from .config import Config, ConfigError, VALID_MODES
 from .hooks import run_hooks
+from .media import ImageError, normalize_images
 from .models import collect_models
 from .providers import ProviderError, build_provider, build_routing_provider
+from .sandbox import status as sandbox_status
 from .session import Session, SessionError
 from .tools.base import ToolOutput
 from .ui.base import UI
@@ -33,7 +35,7 @@ from .ui.render import sanitize
 from .util import truncate_middle
 
 PROTOCOL_VERSION = 1
-MAX_MESSAGE_BYTES = 8 * 1024 * 1024
+MAX_MESSAGE_BYTES = 32 * 1024 * 1024
 MAX_APPROVAL_DETAIL = 40_000
 MAX_ARG_TEXT = 4_000
 MAX_HISTORY_MESSAGE = 20_000
@@ -95,6 +97,13 @@ def _message_for_history(message: dict[str, Any]) -> dict[str, Any]:
             sanitize(str((call.get("function") or {}).get("name") or ""))
             for call in calls
             if isinstance(call, dict)
+        ]
+    images = message.get("images")
+    if role == "user" and isinstance(images, list) and images:
+        item["imageNames"] = [
+            sanitize(str(image.get("name") or "image"))
+            for image in images
+            if isinstance(image, dict)
         ]
     return item
 
@@ -401,6 +410,7 @@ class IDEServer:
                 "models": True,
                 "tools": True,
                 "context": True,
+                "sandbox": True,
             },
             "permissionModes": list(VALID_MODES),
             "commands": [
@@ -420,8 +430,14 @@ class IDEServer:
         if self._busy:
             raise RPCError(ERROR_BUSY, "a turn is already running")
         text = sanitize(str(params.get("text") or "")).strip()
-        if not text:
-            raise RPCError(ERROR_INVALID_PARAMS, "text is required")
+        images: list[dict[str, Any]] = []
+        if params.get("images"):
+            try:
+                images = normalize_images(params.get("images"))
+            except ImageError as exc:
+                raise RPCError(ERROR_INVALID_PARAMS, str(exc)) from exc
+        if not text and not images:
+            raise RPCError(ERROR_INVALID_PARAMS, "text or images are required")
         context = params.get("context")
         prompt = self._compose_prompt(text, context if isinstance(context, dict) else None)
         turn_id = uuid.uuid4().hex[:12]
@@ -431,7 +447,10 @@ class IDEServer:
         self.notify("chat/state", self._state())
         self.notify("chat/started", {"turnId": turn_id, "sessionId": self.session.id})
         self._turn_thread = threading.Thread(
-            target=self._run_turn, args=(prompt, turn_id), name="heads-ide-turn", daemon=True
+            target=self._run_turn,
+            args=(prompt, turn_id, images),
+            name="heads-ide-turn",
+            daemon=True,
         )
         self._turn_thread.start()
         return {"turnId": turn_id, "sessionId": self.session.id}
@@ -535,11 +554,11 @@ class IDEServer:
 
     # ---- turn execution ------------------------------------------------------
 
-    def _run_turn(self, prompt: str, turn_id: str) -> None:
+    def _run_turn(self, prompt: str, turn_id: str, images: list[dict[str, Any]]) -> None:
         result = None
         error = ""
         try:
-            result = self.agent.ask(prompt)
+            result = self.agent.ask(prompt, images=images or None)
         except KeyboardInterrupt:
             error = "interrupted"
         except Exception as exc:  # provider/agent bugs should still end the turn cleanly
@@ -674,6 +693,7 @@ class IDEServer:
             "model": self.provider.settings.model,
             "mode": self.agent.policy.mode,
             "workspace": str(self.config.cwd),
+            "sandbox": sandbox_status(self.config),
             "busy": self._busy,
             "contextTokens": self._context_tokens,
             "contextWindow": int(getattr(self.provider, "context_window", 0) or 0),

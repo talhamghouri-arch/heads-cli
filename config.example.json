@@ -144,6 +144,13 @@
     "max_chars": 20000,
     "allow_local": false
   },
+  "sandbox": {
+    "mode": "off",
+    "network": false,
+    "backend": "auto",
+    "allow_write": [],
+    "docker_image": "debian:stable-slim"
+  },
   "hooks": {
     "session_start": [],
     "pre_tool": [],
@@ -159,7 +166,8 @@
     "show_usage": true,
     "banner": true,
     "logo": true,
-    "mouse": true
+    "mouse": true,
+    "redraw": "auto"
   },
   "prices": {},
   "prompt_cache": true

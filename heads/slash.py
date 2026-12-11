@@ -15,12 +15,13 @@ from .apikey import detect_provider, save_api_key
 from .commands import expand_command
 from .config import ConfigError, example_config
 from .agent import create_agent
-from .models import collect_models
+from .media import describe, load_image
 from .models import collect_models
 from .providers import RoutingProvider, build_provider, build_routing_provider
+from .sandbox import status as sandbox_status
 from .session import Session
 from .ui.lineedit import read_secret
-from .ui.render import sanitize
+from .ui.render import sanitize, terminal_width
 from .util import format_count
 
 
@@ -29,6 +30,8 @@ SLASH_COMMANDS = [
     "/model", "/models", "/provider", "/routing", "/api", "/mode", "/plan", "/yolo", "/readonly",
     "/permissions", "/compact", "/cost", "/tokens", "/context", "/undo", "/diff", "/init",
     "/memory", "/tools", "/config", "/export", "/transcript", "/commands", "/hooks", "/mcp",
+    "/image", "/images", "/clear-images",
+    "/sandbox",
 ]
 
 # Shown beside the command palette. Keep these short: they are one line each.
@@ -65,6 +68,10 @@ SLASH_DESCRIPTIONS = {
     "/commands": "list custom slash commands",
     "/hooks": "show configured lifecycle hooks",
     "/mcp": "show MCP servers and tools",
+    "/image": "attach an image to the next prompt",
+    "/images": "list attached images",
+    "/clear-images": "remove attached images",
+    "/sandbox": "show or change OS sandboxing for shell commands",
 }
 
 HELP_TEXT = """# Heads commands
@@ -92,6 +99,7 @@ HELP_TEXT = """# Heads commands
 - `/plan` toggle plan mode
 - `/yolo` switch to auto mode for this session
 - `/permissions [reset]` show or clear session approvals
+- `/sandbox [on|off|workspace|read-only|network on|off|backend auto|bwrap|seatbelt|docker]` OS sandbox for shell commands
 - `/undo [n] [--force]` restore file checkpoints
 - `/diff` show git status and diff
 - `/init` have the model write a project `HEADS.md`
@@ -108,6 +116,8 @@ HELP_TEXT = """# Heads commands
 
 **Input**
 - Type `/` to open the command menu; `Up`/`Down` choose, `Enter` runs, `Tab` completes
+- `/image PATH` attaches an image to the next prompt; dragging an image file onto the terminal attaches it too
+- `/images` lists attachments; `/clear-images` removes them
 - Approval prompts: `Up`/`Down` choose, `Enter` confirms, `y` allow, `a` always, `n`/`Esc` deny
 - `Ctrl+G` opens context details; the context meter is above the prompt
 - `Enter` sends; `Ctrl+J` inserts a newline; `Up`/`Down` browse history when the menu is closed
@@ -141,7 +151,21 @@ class SlashCommands:
             self.session.data["todos"] = []
             self.session.save()
             self._context_tokens = 0
+            self._pending_images = []
             self.ui.notice("Conversation cleared.")
+            return False
+        if command == "image":
+            if rest:
+                self._add_image(rest)
+            else:
+                self._show_images()
+            return False
+        if command == "images":
+            self._show_images()
+            return False
+        if command == "clear-images":
+            self._pending_images = []
+            self.ui.notice("Cleared pending images.")
             return False
         if command == "new":
             new_session = Session.create(self.config.cwd, self.provider.settings.name, self.provider.settings.model)
@@ -211,6 +235,9 @@ class SlashCommands:
             else:
                 self._show_permissions()
             return False
+        if command == "sandbox":
+            self._sandbox(rest)
+            return False
         if command == "compact":
             if len(self.session.messages) < 4:
                 self.ui.notice("Conversation is too short to compact.")
@@ -237,10 +264,15 @@ class SlashCommands:
             self._memory(rest)
             return False
         if command == "tools":
+            width = max(24, terminal_width() - 1)
             for name in self.agent.registry.names():
                 tool = self.agent.registry.get(name)
                 description = (tool.description if tool else "").split("\n")[0]
-                self.ui.write_line(f"  {name:<10} {description[:100]}")
+                prefix = f"  {name:<10} "
+                room = max(12, width - len(prefix))
+                if len(description) > room:
+                    description = description[: room - 1] + "…"
+                self.ui.write_line(prefix + description)
             return False
         if command == "config":
             self._config(rest)
@@ -269,8 +301,60 @@ class SlashCommands:
         self.ui.notice(f"unknown command: /{command} (try /help)", "warning")
         return False
 
+    def _sandbox(self, rest: str) -> None:
+        cfg = self.config.raw.setdefault("sandbox", {})
+        value = " ".join(rest.strip().lower().split())
+        if value:
+            words = value.split()
+            if words[0] in ("on", "enable", "workspace"):
+                cfg["mode"] = "workspace"
+            elif words[0] in ("read-only", "readonly", "ro"):
+                cfg["mode"] = "read-only"
+            elif words[0] in ("off", "disable"):
+                cfg["mode"] = "off"
+            elif words[0] == "network" and len(words) == 2 and words[1] in ("on", "off"):
+                cfg["network"] = words[1] == "on"
+            elif words[0] == "backend" and len(words) == 2:
+                if words[1] not in ("auto", "native", "bwrap", "seatbelt", "docker", "wsl"):
+                    self.ui.notice(
+                        "backend must be auto, native, bwrap, seatbelt, docker, or wsl", "error"
+                    )
+                    return
+                cfg["backend"] = words[1]
+            else:
+                self.ui.notice(
+                    "usage: /sandbox [on|off|workspace|read-only|network on|off|backend NAME]",
+                    "warning",
+                )
+                return
+        info = sandbox_status(self.config)
+        self.ui.write_line("sandbox")
+        self.ui.write_line(f"  mode       {info['mode']}")
+        self.ui.write_line(f"  backend    {info['backend']}")
+        if not info.get("network_enforced", True):
+            self.ui.write_line(f"  network    allowed ({info['backend']} cannot block it)")
+        else:
+            self.ui.write_line(f"  network    {'allowed' if info['network'] else 'blocked'}")
+        if not info["enabled"]:
+            self.ui.print_dim("  shell runs directly; /sandbox on confines commands to the workspace")
+        elif info["available"]:
+            self.ui.print_dim("  applies to new shell commands; /sandbox off disables it")
+        else:
+            self.ui.notice(f"  {info['detail']}", "warning")
+            self.ui.print_dim("  shell commands will fail closed until a backend is available")
+
+    def _show_images(self) -> None:
+        images = self._pending_images
+        if not images:
+            self.ui.print_dim("  no images attached; use /image PATH or drag a file onto the terminal")
+            return
+        for index, item in enumerate(images, 1):
+            self.ui.write_line(f"  {index}. {describe(item)}")
+        self.ui.print_dim("  sent with the next prompt; /clear-images removes them")
+
     def _attach_session(self, session: Session) -> None:
         self.session = session
+        self._pending_images = []
         self.session.data["provider"] = self.provider.settings.name
         self.session.data["model"] = self.provider.settings.model
         self.session.save()

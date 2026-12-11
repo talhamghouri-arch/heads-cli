@@ -17,6 +17,7 @@ from .render import (
     color_enabled,
     enable_windows_ansi,
     print_diff,
+    redraw_supported,
     sanitize,
     terminal_width,
 )
@@ -116,7 +117,9 @@ class TerminalUI(UI):
         enable_windows_ansi()
         self.config = config
         self.theme = Theme(color_enabled(config.ui))
-        self.spinner = Spinner(bool(config.ui.get("spinner", True)))
+        # Plain mode (no cursor redraw) keeps every line on screen exactly once.
+        self.redraw = redraw_supported(config.ui)
+        self.spinner = Spinner(bool(config.ui.get("spinner", True)) and self.redraw)
         self.renderer: StreamRenderer | None = None
         self._text_started = False
         self._at_blank = True
@@ -130,7 +133,7 @@ class TerminalUI(UI):
 
     def request_start(self) -> None:
         self.spinner.stop()
-        self.renderer = StreamRenderer(self.theme, marker=self.theme.cyan("● "))
+        self.renderer = StreamRenderer(self.theme, marker=self.theme.cyan("● "), animate=self.redraw)
         self._text_started = False
         self.spinner.start("thinking")
 
@@ -256,6 +259,33 @@ class TerminalUI(UI):
             answer = "no"
         sys.stdout.write("  " + summary + "\n")
         sys.stdout.flush()
+        self._at_blank = False
+        return answer
+
+    def request_question(self, question: str, options: list[str]) -> str:
+        self.spinner.stop()
+        self._blank()
+        if not _interactive():
+            return ""
+        sys.stdout.write(self.theme.bold("  ? ") + sanitize(question) + "\n")
+        try:
+            if options:
+                for index, option in enumerate(options, start=1):
+                    sys.stdout.write(self.theme.dim(f"    {index}. {sanitize(option)}") + "\n")
+                choice = choose_option(
+                    [sanitize(option) for option in options] + ["Type another answer"],
+                    self.theme,
+                    default=0,
+                )
+                if choice < len(options):
+                    sys.stdout.flush()
+                    self._at_blank = False
+                    return options[choice]
+            sys.stdout.write(self.theme.dim("    answer: "))
+            sys.stdout.flush()
+            answer = sys.stdin.readline().strip()
+        except (EOFError, KeyboardInterrupt, OSError):
+            answer = ""
         self._at_blank = False
         return answer
 

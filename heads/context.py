@@ -6,6 +6,7 @@ import json
 from typing import Any
 
 from .util import estimate_tokens, truncate_middle
+from .media import IMAGE_TOKEN_ESTIMATE
 
 SUMMARY_SYSTEM = """You are the context compactor for Heads CLI, a coding agent.
 Summarize the transcript below so another coding agent can continue the work without the raw history.
@@ -31,6 +32,7 @@ def estimate_message_tokens(message: dict[str, Any]) -> int:
     else:
         text = str(content or "")
     total = estimate_tokens(text)
+    total += len(message.get("images") or []) * IMAGE_TOKEN_ESTIMATE
     for call in message.get("tool_calls") or []:
         function = call.get("function") or {}
         total += estimate_tokens(str(function.get("name", ""))) + estimate_tokens(str(function.get("arguments", "")))
@@ -52,6 +54,10 @@ def transcript_for_summary(messages: list[dict[str, Any]], max_chars: int = 90_0
             content = truncate_middle(content, 3_000)
         else:
             content = truncate_middle(content, 6_000)
+        images = message.get("images") or []
+        if images:
+            labels = ", ".join(str(item.get("name") or "image") for item in images)
+            content = (content + f"\n[image attachments: {labels}]").strip()
         chunks.append(f"### {role}\n{content}".strip())
         for call in message.get("tool_calls") or []:
             function = call.get("function") or {}

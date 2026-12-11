@@ -12,6 +12,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from ..config import ProviderSettings
+from ..media import data_url
 from ..util import truncate_middle
 from .base import LLMResponse, Provider, ProviderError, ToolCall, Usage
 from .http import get_json, is_json_response, iter_sse, models_url, open_sse, read_json_response, sleep_before_retry
@@ -104,7 +105,22 @@ class OpenAICompatibleProvider(Provider):
         for message in messages:
             role = message.get("role")
             if role == "user":
-                wire.append({"role": "user", "content": message.get("content") or ""})
+                images = message.get("images") or []
+                if images:
+                    parts: list[dict[str, Any]] = []
+                    text = str(message.get("content") or "")
+                    if text:
+                        parts.append({"type": "text", "text": text})
+                    for image in images:
+                        parts.append(
+                            {
+                                "type": "image_url",
+                                "image_url": {"url": data_url(image)},
+                            }
+                        )
+                    wire.append({"role": "user", "content": parts})
+                else:
+                    wire.append({"role": "user", "content": message.get("content") or ""})
             elif role == "assistant":
                 entry: dict[str, Any] = {"role": "assistant"}
                 content = message.get("content") or ""
@@ -157,7 +173,7 @@ class OpenAICompatibleProvider(Provider):
                     emitted[0] = False
                     continue
                 if exc.retryable and not emitted[0] and attempt < retries:
-                    sleep_before_retry(attempt)
+                    sleep_before_retry(attempt, exc.retry_after)
                     attempt += 1
                     continue
                 if emitted[0]:

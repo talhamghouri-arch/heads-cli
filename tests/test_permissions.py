@@ -42,6 +42,18 @@ class PermissionTests(unittest.TestCase):
         plan = PermissionPolicy(self.cwd, "plan")
         self.assertEqual(plan.decide("edit", {"path": "a.txt"}).action, "deny")
 
+    def test_open_tool_modes_and_confinement(self):
+        ask = PermissionPolicy(self.cwd, "ask")
+        self.assertEqual(ask.decide("open", {"target": "a.txt"}).action, "ask")
+        self.assertEqual(ask.decide("open", {"target": "https://example.com"}).action, "ask")
+        auto = PermissionPolicy(self.cwd, "auto")
+        self.assertEqual(auto.decide("open", {"target": "a.txt"}).action, "allow")
+        self.assertEqual(auto.decide("open", {"target": "notepad", "application": True}).action, "allow")
+        self.assertEqual(PermissionPolicy(self.cwd, "readonly").decide("open", {"target": "a.txt"}).action, "deny")
+        outside = auto.decide("open", {"target": "../elsewhere.txt"})
+        self.assertEqual(outside.action, "ask")
+        self.assertIn("outside the workspace", outside.reason)
+
     def test_path_escape_requires_approval(self):
         policy = PermissionPolicy(self.cwd, "auto")
         decision = policy.decide("read", {"path": "../secret.txt"})

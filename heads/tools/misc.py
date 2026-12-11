@@ -80,10 +80,11 @@ def task_tool(ctx: ToolContext, args: dict[str, Any]) -> ToolOutput:
 
     reports: list[str] = []
     failures = 0
+    allow_edits = bool(args.get("allow_edits", False))
     for index, (description, prompt) in enumerate(items, start=1):
         ctx.emit_output(f"[subagent {index}/{len(items)}] {description}\n")
         try:
-            report = ctx.subagent_runner(description, prompt).strip() or "(no report)"
+            report = ctx.subagent_runner(description, prompt, allow_edits).strip() or "(no report)"
         except KeyboardInterrupt:
             raise
         except Exception as exc:
@@ -114,6 +115,49 @@ def task_tool(ctx: ToolContext, args: dict[str, Any]) -> ToolOutput:
         is_error=failures == len(items),
         data={"tasks": [description for description, _ in items], "failed": failures},
     )
+
+
+def ask_user_tool(ctx: ToolContext, args: dict[str, Any]) -> ToolOutput:
+    question = str(args.get("question") or "").strip()
+    if not question:
+        raise ValueError("question is required")
+    raw_options = args.get("options")
+    options: list[str] = []
+    if raw_options is not None:
+        if not isinstance(raw_options, list):
+            raise ValueError("options must be an array")
+        for item in raw_options:
+            text = str(item).strip()
+            if text:
+                options.append(text[:200])
+    if len(options) > 6:
+        raise ValueError("at most 6 options")
+    if ctx.ask_user is None:
+        return ToolOutput(
+            text="No interactive user is available to answer. Continue with your best judgment and say what you assumed.",
+            display="ask_user unavailable",
+        )
+    answer = ctx.ask_user(question, options)
+    if not answer.strip():
+        return ToolOutput(
+            text="The user did not answer. Continue with your best judgment and say what you assumed.",
+            display="ask_user (no answer)",
+        )
+    answer = answer.strip()
+    return ToolOutput(
+        text=f"The user answered: {answer[:2000]}",
+        display="ask_user answered",
+        detail=answer,
+        data={"answer": answer},
+    )
+
+
+def _preview_ask(ctx: ToolContext, args: dict[str, Any]) -> tuple[str, str]:
+    options = args.get("options")
+    body = str(args.get("question") or "")
+    if isinstance(options, list) and options:
+        body += "\n\nOptions:\n" + "\n".join(f"- {item}" for item in options)
+    return "Ask the user a question", body
 
 
 def _preview_task(ctx: ToolContext, args: dict[str, Any]) -> tuple[str, str]:
@@ -155,19 +199,45 @@ MISC_TOOLS = [
         handler=todo_tool,
     ),
     Tool(
+        name="ask_user",
+        description=(
+            "Ask the user a question and wait for the answer. Use it when a choice cannot be inferred from the code "
+            "or the conversation. Give 2-4 short options when the answer is a choice; the user can also type a reply."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "question": {"type": "string", "description": "One clear question"},
+                "options": {
+                    "type": "array",
+                    "maxItems": 6,
+                    "items": {"type": "string"},
+                    "description": "Optional choices",
+                },
+            },
+            "required": ["question"],
+        },
+        handler=ask_user_tool,
+        preview_handler=_preview_ask,
+    ),
+    Tool(
         name="task",
         description=(
-            "Delegate read-only investigation to fresh subagents. Use the tasks array to split independent, "
+            "Delegate independent work to fresh subagents. Use the tasks array to split independent, "
             "non-overlapping workstreams (up to six) in one call, or description/prompt for a single investigation. "
             "Each prompt must be self-contained and name the area to inspect and the deliverable. Subagents can read, "
-            "glob, grep, and list files, but cannot edit or run shell commands. Ask for a concise report with exact "
-            "paths and evidence."
+            "glob, grep, and list files. With allow_edits=true they can also write, edit, multi_edit, and notebook_edit; "
+            "they still cannot run shell commands. Ask for a concise report with exact paths and evidence."
         ),
         parameters={
             "type": "object",
             "properties": {
                 "description": {"type": "string", "description": "Short label for a single investigation"},
                 "prompt": {"type": "string", "description": "Self-contained task for a single investigation"},
+                "allow_edits": {
+                    "type": "boolean",
+                    "description": "Let the subagents change files (default false: read-only)",
+                },
                 "tasks": {
                     "type": "array",
                     "maxItems": 6,

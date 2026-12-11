@@ -15,10 +15,43 @@ from typing import Callable
 
 from .util import unique
 
-READ_TOOLS = {"read", "glob", "grep", "list_dir", "task", "todo_write", "web_fetch", "web_search"}
-FILE_TOOLS = {"read", "write", "edit", "glob", "grep", "list_dir"}
-MUTATING_TOOLS = {"write", "edit", "shell"}
-KNOWN_TOOLS = FILE_TOOLS | MUTATING_TOOLS | {"task", "todo_write", "web_fetch", "web_search"}
+READ_TOOLS = {
+    "read",
+    "glob",
+    "grep",
+    "list_dir",
+    "task",
+    "todo_write",
+    "web_fetch",
+    "web_search",
+    "view_image",
+    "diagnostics",
+    "ask_user",
+    "shell_output",
+}
+EDIT_TOOLS = {"write", "edit", "multi_edit", "notebook_edit"}
+FILE_TOOLS = {
+    "read",
+    "write",
+    "edit",
+    "multi_edit",
+    "notebook_edit",
+    "glob",
+    "grep",
+    "list_dir",
+    "view_image",
+    "diagnostics",
+}
+MUTATING_TOOLS = {*EDIT_TOOLS, "shell", "shell_background", "shell_kill"}
+KNOWN_TOOLS = FILE_TOOLS | MUTATING_TOOLS | {
+    "open",
+    "task",
+    "todo_write",
+    "web_fetch",
+    "web_search",
+    "ask_user",
+    "shell_output",
+}
 
 # Rule names use the familiar Tool(specifier) spelling; the canonical tool
 # names are lowercase. ``*`` matches every tool.
@@ -39,6 +72,8 @@ TOOL_NAME_ALIASES = {
     "web_fetch": "web_fetch",
     "websearch": "web_search",
     "web_search": "web_search",
+    "open": "open",
+    "launch": "open",
 }
 
 # Obviously destructive commands are blocked even in full-auto mode. These
@@ -157,11 +192,11 @@ class Rule:
         return fnmatch.fnmatch(rel, spec) or fnmatch.fnmatch(resolved.as_posix(), spec)
 
     def matches(self, tool: str, args: dict, cwd: Path) -> bool:
-        if self.tool not in ("*", tool):
+        if self.tool not in ("*", tool) and not (self.tool == "shell" and tool == "shell_background"):
             return False
         if not self.spec:
             return True
-        if tool == "shell":
+        if tool in ("shell", "shell_background"):
             command = " ".join(str(args.get("command") or "").split())
             spec = " ".join(self.spec.split())
             if self.prefix:
@@ -171,6 +206,16 @@ class Rule:
             return self._path_matches(args.get("path") or args.get("workdir"), cwd)
         return True
 
+
+
+def open_path_arg(args: dict) -> str | None:
+    """The workspace path an ``open`` call wants, or None for URLs and apps."""
+    if args.get("application"):
+        return None
+    target = str(args.get("target") or "").strip()
+    if not target or "://" in target:
+        return None
+    return target
 
 
 def resolve_path(
@@ -254,7 +299,7 @@ class PermissionPolicy:
 
     def approve_call(self, tool: str, args: dict, persistent: bool = False) -> None:
         """Allow the location a tool asked for after the user approved it."""
-        if tool == "shell":
+        if tool in ("shell", "shell_background"):
             raw = args.get("workdir")
         elif tool in FILE_TOOLS:
             raw = args.get("path")
@@ -292,6 +337,8 @@ class PermissionPolicy:
         return resolved
 
     def grant_key(self, tool: str, args: dict) -> str:
+        if tool in ("multi_edit", "diagnostics"):
+            return f"tool:{tool}"
         if tool in FILE_TOOLS:
             try:
                 path = resolve_path(self.cwd, args.get("path"), self._roots())
@@ -301,8 +348,17 @@ class PermissionPolicy:
                 # approval cannot silently widen into "all writes".
                 resolved = self._unchecked_path(args.get("path"))
                 return f"path:{resolved}" if resolved is not None else f"tool:{tool}"
-        if tool == "shell":
+        if tool in ("shell", "shell_background"):
             return f"cmd:{str(args.get('command', '')).strip()}"
+        if tool == "open":
+            raw = open_path_arg(args)
+            if raw:
+                try:
+                    return f"path:{resolve_path(self.cwd, raw, self._roots())}"
+                except WorkspacePathError:
+                    resolved = self._unchecked_path(raw)
+                    return f"path:{resolved}" if resolved is not None else "tool:open"
+            return "tool:open"
         return f"tool:{tool}"
 
     def decide(self, tool: str, args: dict) -> Decision:
@@ -315,18 +371,32 @@ class PermissionPolicy:
 
         # Validate locations before any mode or allowlist can approve the call.
         outside = ""
-        if tool in FILE_TOOLS or tool == "shell":
-            try:
-                path = args.get("path") if tool != "shell" else args.get("workdir")
-                resolved = resolve_path(self.cwd, path, self._roots())
-                self.validate_path(resolved)
-            except WorkspacePathError as exc:
-                message = str(exc)
-                if "outside the workspace" not in message:
-                    return Decision("deny", message, key)
-                outside = message
+        if tool in FILE_TOOLS or tool in ("shell", "shell_background") or (tool == "open" and open_path_arg(args)):
+            if tool == "multi_edit":
+                raw_paths = [
+                    item.get("path")
+                    for item in (args.get("edits") or [])
+                    if isinstance(item, dict)
+                ]
+            elif tool == "diagnostics":
+                raw_paths = list(args.get("paths") or []) or [None]
+            elif tool in ("shell", "shell_background"):
+                raw_paths = [args.get("workdir")]
+            elif tool == "open":
+                raw_paths = [open_path_arg(args)]
+            else:
+                raw_paths = [args.get("path")]
+            for raw_path in raw_paths[:50]:
+                try:
+                    resolved = resolve_path(self.cwd, raw_path, self._roots())
+                    self.validate_path(resolved)
+                except WorkspacePathError as exc:
+                    message = str(exc)
+                    if "outside the workspace" not in message:
+                        return Decision("deny", message, key)
+                    outside = message
 
-        if tool == "shell":
+        if tool in ("shell", "shell_background"):
             command = str(args.get("command") or "")
             if not command.strip():
                 return Decision("deny", "empty command", key)
@@ -374,12 +444,12 @@ class PermissionPolicy:
 
         if self.mode == "auto":
             return Decision("allow", "auto mode", key)
-        if self.mode == "edits" and tool in ("write", "edit"):
+        if self.mode == "edits" and tool in EDIT_TOOLS:
             return Decision("allow", "edits mode", key)
 
-        if tool == "shell":
+        if tool in ("shell", "shell_background", "shell_kill"):
             return Decision("ask", "shell commands require approval", key)
-        if tool in ("write", "edit"):
+        if tool in EDIT_TOOLS:
             return Decision("ask", "file changes require approval", key)
         return Decision("ask", "tool requires approval", key)
 

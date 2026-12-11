@@ -55,7 +55,9 @@ class ToolContext:
     config: Config
     session: Session
     policy: PermissionPolicy
-    subagent_runner: Callable[[str, str], str] | None = None
+    subagent_runner: Callable[[str, str, bool], str] | None = None
+    # Set by the interactive UI so the ask_user tool can reach the user.
+    ask_user: Callable[[str, list[str]], str] | None = None
     # Set by an embedding server (the IDE bridge) so long-running tools can
     # stop promptly when the user presses Stop.
     cancel_event: Any = None

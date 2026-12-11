@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import tempfile
@@ -155,6 +156,40 @@ class NativeAgentTests(AgentTestCase):
         agent.ask("create a file")
         self.assertTrue((self.cwd / "new.txt").exists())
         self.assertTrue(any(name == "write" and "@@" in detail for name, detail in ui.begins))
+
+    def test_view_image_adds_the_image_to_the_conversation(self):
+        (self.cwd / "shot.png").write_bytes(
+            base64.b64decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk"
+                "+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+            )
+        )
+        provider = ScriptedProvider(
+            [
+                {"tool_calls": [{"id": "v1", "name": "view_image", "arguments": {"path": "shot.png"}}]},
+                "I see it",
+            ]
+        )
+        agent = self.make_agent(provider)
+        agent.ask("look at the screenshot")
+        with_images = [message for message in self.session.messages if message.get("images")]
+        self.assertEqual(len(with_images), 1)
+        self.assertEqual(with_images[0]["role"], "user")
+        self.assertEqual(with_images[0]["images"][0]["media_type"], "image/png")
+
+    def test_ask_user_reaches_the_ui(self):
+        ui = CollectingUI()
+        ui.request_question = lambda question, options: "green"  # type: ignore[assignment]
+        provider = ScriptedProvider(
+            [
+                {"tool_calls": [{"id": "q1", "name": "ask_user", "arguments": {"question": "Which color?"}}]},
+                "ok",
+            ]
+        )
+        agent = self.make_agent(provider, ui=ui)
+        agent.ask("pick a color")
+        tool_messages = [message for message in self.session.messages if message.get("role") == "tool"]
+        self.assertIn("green", tool_messages[0]["content"])
 
     def test_shell_stream_is_forwarded_to_ui(self):
         ui = RecordingUI()
@@ -320,7 +355,7 @@ class DelegateTests(AgentTestCase):
     def test_task_batch_keeps_going_when_one_child_fails(self):
         calls = {"count": 0}
 
-        def flaky(description: str, prompt: str) -> str:
+        def flaky(description: str, prompt: str, edits: bool = False) -> str:
             calls["count"] += 1
             if description == "bad":
                 raise RuntimeError("child exploded")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import unittest
+import unittest.mock
 
 from heads.providers import build_provider
 from heads.providers.anthropic import _convert_messages
@@ -97,6 +98,20 @@ class OpenAITests(unittest.TestCase):
             models = provider.list_models()
         self.assertEqual(models, ["fake-model", "other-model"])
 
+    def test_retry_after_header_is_parsed_and_honoured(self):
+        from heads.providers import http as http_mod
+
+        self.assertEqual(http_mod._retry_after({"Retry-After": "12"}), 12.0)
+        self.assertEqual(http_mod._retry_after({"Retry-After": "600"}), 120.0)
+        self.assertIsNone(http_mod._retry_after({}))
+        self.assertIsNone(http_mod._retry_after({"Retry-After": "Wed, 21 Oct 2015 07:28:00 GMT"}))
+        with unittest.mock.patch.object(http_mod.time, "sleep") as sleep:
+            http_mod.sleep_before_retry(0, 25.0)
+        sleep.assert_called_once_with(25.0)
+        with unittest.mock.patch.object(http_mod.time, "sleep") as sleep:
+            http_mod.sleep_before_retry(0)
+        self.assertLess(sleep.call_args.args[0], 1.0)
+
     def test_http_error_has_actionable_hint(self):
         error = {"__status__": 401, "message": "bad key"}
         with FakeOpenAIServer([error]) as server:
@@ -106,6 +121,55 @@ class OpenAITests(unittest.TestCase):
         self.assertIn("401", str(caught.exception))
         self.assertIn("bad key", str(caught.exception))
         self.assertIn("Authentication failed", str(caught.exception))
+
+    def test_user_image_parts(self):
+        with FakeOpenAIServer([text_chunks("ok")]) as server:
+            provider = build_provider(make_settings(base_url=server.base_url), None)
+            provider.complete(
+                [
+                    {
+                        "role": "user",
+                        "content": "what is this",
+                        "images": [
+                            {
+                                "name": "a.png",
+                                "media_type": "image/png",
+                                "data": "QUJD",
+                                "bytes": 3,
+                            }
+                        ],
+                    }
+                ],
+                [],
+                "system",
+            )
+        user = [item for item in server.requests[0]["messages"] if item["role"] == "user"][0]
+        self.assertIsInstance(user["content"], list)
+        self.assertEqual(user["content"][0], {"type": "text", "text": "what is this"})
+        self.assertEqual(user["content"][1]["type"], "image_url")
+        self.assertEqual(
+            user["content"][1]["image_url"]["url"], "data:image/png;base64,QUJD"
+        )
+
+    def test_user_image_only_has_no_empty_text_part(self):
+        with FakeOpenAIServer([text_chunks("ok")]) as server:
+            provider = build_provider(make_settings(base_url=server.base_url), None)
+            provider.complete(
+                [
+                    {
+                        "role": "user",
+                        "content": "",
+                        "images": [
+                            {"name": "a.png", "media_type": "image/png", "data": "QUJD"}
+                        ],
+                    }
+                ],
+                [],
+                "system",
+            )
+        user = [item for item in server.requests[0]["messages"] if item["role"] == "user"][0]
+        self.assertEqual(len(user["content"]), 1)
+        self.assertEqual(user["content"][0]["type"], "image_url")
 
 
 class AnthropicTests(unittest.TestCase):
@@ -190,6 +254,38 @@ class AnthropicTests(unittest.TestCase):
         self.assertEqual(converted[1]["content"][1]["input"], {"path": "a.py"})
         self.assertEqual(converted[2]["content"][0]["type"], "tool_result")
         self.assertEqual(converted[2]["content"][0]["tool_use_id"], "call_1")
+
+    def test_image_conversion_to_base64_block(self):
+        converted = _convert_messages(
+            [
+                {
+                    "role": "user",
+                    "content": "what is this",
+                    "images": [
+                        {"name": "a.png", "media_type": "image/png", "data": "QUJD"}
+                    ],
+                }
+            ]
+        )
+        blocks = converted[0]["content"]
+        self.assertEqual(blocks[0], {"type": "text", "text": "what is this"})
+        self.assertEqual(blocks[1]["type"], "image")
+        self.assertEqual(blocks[1]["source"]["type"], "base64")
+        self.assertEqual(blocks[1]["source"]["media_type"], "image/png")
+        self.assertEqual(blocks[1]["source"]["data"], "QUJD")
+
+    def test_image_only_user_message(self):
+        converted = _convert_messages(
+            [
+                {
+                    "role": "user",
+                    "content": "",
+                    "images": [{"media_type": "image/jpeg", "data": "QUJD"}],
+                }
+            ]
+        )
+        self.assertEqual(len(converted[0]["content"]), 1)
+        self.assertEqual(converted[0]["content"][0]["type"], "image")
 
     def test_prompt_cache_marks_system_and_tools(self):
         events = [

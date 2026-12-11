@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from ..permissions import env_allowed
+from ..sandbox import describe as sandbox_describe, plan as sandbox_plan
 from ..util import format_duration, truncate_middle
 from .base import Tool, ToolContext, ToolOutput
 
@@ -148,7 +149,8 @@ def shell_tool(ctx: ToolContext, args: dict[str, Any]) -> ToolOutput:
         raise NotADirectoryError(f"workdir is not a directory: {args.get('workdir')}")
     timeout = float(args.get("timeout", ctx.config.shell.get("timeout", 120)))
     timeout = max(1.0, min(timeout, 600.0))
-    argv = _shell_argv(command)
+    sandbox = sandbox_plan(command, _shell_argv(command), workdir, ctx.config)
+    argv = sandbox.argv
     kwargs: dict[str, Any] = {}
     if os.name == "nt":
         kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
@@ -233,6 +235,7 @@ def shell_tool(ctx: ToolContext, args: dict[str, Any]) -> ToolOutput:
     code = process.returncode
     rel_dir = ctx.relative(workdir)
     status = "cancelled" if cancelled else f"exit {code if code is not None else '?'}"
+    sandbox_note = f", {sandbox.label()}" if sandbox.enabled else ""
     if cancelled:
         text = f"Command cancelled by the user and killed.\n$ {command}\n\n{body}"
     elif timed_out:
@@ -243,8 +246,12 @@ def shell_tool(ctx: ToolContext, args: dict[str, Any]) -> ToolOutput:
         text = f"Command failed. {text}"
     return ToolOutput(
         text=text,
-        display=f"Shell ({format_duration(duration)}, {status})",
-        detail=f"$ {command}\n{truncate_middle(output, 5000)}" if output.strip() else f"$ {command}\n(no output)",
+        display=f"Shell ({format_duration(duration)}, {status}{sandbox_note})",
+        detail=(
+            f"$ {command}\n"
+            + (f"sandbox: {sandbox.label()}\n" if sandbox.enabled else "")
+            + (truncate_middle(output, 5000) if output.strip() else "(no output)")
+        ),
         is_error=timed_out or cancelled or code not in (0, None),
         data={
             "exit_code": code,
@@ -252,6 +259,7 @@ def shell_tool(ctx: ToolContext, args: dict[str, Any]) -> ToolOutput:
             "workdir": rel_dir,
             "timed_out": timed_out,
             "cancelled": cancelled,
+            "sandbox": sandbox.backend,
         },
     )
 
@@ -259,7 +267,11 @@ def shell_tool(ctx: ToolContext, args: dict[str, Any]) -> ToolOutput:
 def _preview_shell(ctx: ToolContext, args: dict[str, Any]) -> tuple[str, str]:
     command = str(args.get("command") or "").strip()
     workdir = str(args.get("workdir") or ".")
-    return "Run shell command", f"$ {command}\n\nworkdir: {workdir}"
+    sandbox = sandbox_describe(ctx.config)
+    detail = f"$ {command}\n\nworkdir: {workdir}"
+    if sandbox:
+        detail += "\nsandbox: " + sandbox
+    return "Run shell command", detail
 
 
 SHELL_TOOLS = [

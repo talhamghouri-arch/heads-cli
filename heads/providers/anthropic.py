@@ -33,8 +33,22 @@ def _convert_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         role = message.get("role")
         content = str(message.get("content") or "")
         if role == "user":
+            blocks: list[dict[str, Any]] = []
             if content:
-                add("user", [_text_block(content)])
+                blocks.append(_text_block(content))
+            for image in message.get("images") or []:
+                blocks.append(
+                    {
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": str(image.get("media_type") or "image/png"),
+                            "data": str(image.get("data") or ""),
+                        },
+                    }
+                )
+            if blocks:
+                add("user", blocks)
         elif role == "assistant":
             blocks: list[dict[str, Any]] = []
             if content:
@@ -152,7 +166,7 @@ class AnthropicProvider(Provider):
                 return self._stream_once(payload, on_text, emitted)
             except ProviderError as exc:
                 if exc.retryable and not emitted[0] and attempt < retries:
-                    sleep_before_retry(attempt)
+                    sleep_before_retry(attempt, exc.retry_after)
                     attempt += 1
                     emitted[0] = False
                     continue

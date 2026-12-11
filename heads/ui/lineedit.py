@@ -393,12 +393,16 @@ class LineReader:
         history_path: Path | None = None,
         descriptions: dict[str, str] | None = None,
         color: bool = True,
+        redraw: bool = True,
     ):
         self.history = history if history is not None else (load_history(history_path) if history_path else [])
         self.history_path = history_path
         self.commands = commands or []
         self.descriptions = descriptions or {}
         self.color = color
+        # False: the terminal cannot move the cursor, so read a line with the
+        # terminal's own echo and never repaint the prompt.
+        self.redraw = redraw
         self.buffer = LineBuffer()
         self.prompt = "> "
         self._drawn = False
@@ -422,9 +426,18 @@ class LineReader:
         self._draft = ""
         self._menu_index = 0
         self._menu_dismissed = False
-        if not _is_tty():
+        if not _is_tty() or not self.redraw:
             try:
-                line = input(prompt)
+                if not _is_tty():
+                    line = input(prompt)
+                else:
+                    sys.stdout.write(prompt)
+                    sys.stdout.flush()
+                    line = sys.stdin.readline()
+                    if not line:
+                        return None
+                    line = line.rstrip("\r\n")
+                    self._remember(line)
             except EOFError:
                 return None
             return line
