@@ -78,7 +78,7 @@ class PlainUI(UI):
     def notice(self, text: str, level: str = "info") -> None:
         if self.quiet:
             return
-        prefix = "!" if level in ("warning", "error") else "·"
+        prefix = "!" if level in ("warning", "error") else "-"
         self._err(f"{prefix} {text}")
 
     def usage(self, usage: Usage, cumulative: dict[str, int]) -> None:

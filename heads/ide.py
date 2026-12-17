@@ -27,7 +27,6 @@ from .hooks import run_hooks
 from .media import ImageError, normalize_images
 from .models import collect_models
 from .providers import ProviderError, build_provider, build_routing_provider
-from .sandbox import status as sandbox_status
 from .session import Session, SessionError
 from .tools.base import ToolOutput
 from .ui.base import UI
@@ -410,7 +409,6 @@ class IDEServer:
                 "models": True,
                 "tools": True,
                 "context": True,
-                "sandbox": True,
             },
             "permissionModes": list(VALID_MODES),
             "commands": [
@@ -693,7 +691,6 @@ class IDEServer:
             "model": self.provider.settings.model,
             "mode": self.agent.policy.mode,
             "workspace": str(self.config.cwd),
-            "sandbox": sandbox_status(self.config),
             "busy": self._busy,
             "contextTokens": self._context_tokens,
             "contextWindow": int(getattr(self.provider, "context_window", 0) or 0),

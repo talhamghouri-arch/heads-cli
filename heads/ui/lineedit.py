@@ -677,7 +677,7 @@ class LineReader:
     def _status_row(self, text: str, width: int) -> str:
         text = text.replace("\r", " ").replace("\n", " ")
         if display_width(text) > width:
-            text = text[: max(1, width - 1)] + "…"
+            text = text[: max(1, width - 1)] + "..."
         pad = " " * max(0, width - display_width(text))
         styled = ("\x1b[2m" + text + "\x1b[0m") if self.color else text
         return pad + styled

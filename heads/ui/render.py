@@ -131,7 +131,7 @@ def inline_markdown(line: str, theme: Theme) -> str:
     if line.startswith("#"):
         line = theme.bold(line)
     elif re.match(r"^\s*[-*]\s+", line):
-        line = re.sub(r"^(\s*)[-*]\s+", lambda match: match.group(1) + theme.cyan("• "), line, count=1)
+        line = re.sub(r"^(\s*)[-*]\s+", lambda match: match.group(1) + theme.cyan("- "), line, count=1)
     return line
 
 
@@ -176,7 +176,7 @@ class StreamRenderer:
     When the target stream is a terminal, the trailing partial line is
     redrawn on every chunk so text appears at the same pace the server emits
     it instead of jumping in a whole line at a time. Prose is wrapped to the
-    terminal and aligned under the ``●`` marker; code blocks get a gutter so
+    terminal and aligned under the marker; code blocks get a gutter so
     they stay visually separate from commentary.
     """
 
@@ -416,7 +416,7 @@ class Spinner:
                 frame = self.FRAMES[index % len(self.FRAMES)]
                 with self._lock:
                     try:
-                        self.stream.write(f"\r\x1b[2m{frame} {self.label}…\x1b[0m")
+                        self.stream.write(f"\r\x1b[2m{frame} {self.label}...\x1b[0m")
                         self.stream.flush()
                     except (OSError, ValueError):
                         return

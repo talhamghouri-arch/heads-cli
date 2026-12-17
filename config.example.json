@@ -109,15 +109,15 @@
     ]
   },
   "agent": {
-    "max_turns": 80,
-    "compact_at": 0.82,
-    "keep_recent_turns": 2,
-    "subagent_turns": 12,
-    "max_tool_output": 20000
+    "max_turns": 120,
+    "compact_at": 0.75,
+    "keep_recent_turns": 1,
+    "subagent_turns": 16,
+    "max_tool_output": 12000
   },
   "shell": {
     "timeout": 120,
-    "max_output": 20000,
+    "max_output": 12000,
     "env_deny": [
       "*_API_KEY",
       "*_TOKEN",
@@ -141,15 +141,8 @@
     "search": true,
     "timeout": 20,
     "max_bytes": 2000000,
-    "max_chars": 20000,
+    "max_chars": 15000,
     "allow_local": false
-  },
-  "sandbox": {
-    "mode": "off",
-    "network": false,
-    "backend": "auto",
-    "allow_write": [],
-    "docker_image": "debian:stable-slim"
   },
   "hooks": {
     "session_start": [],

@@ -14,7 +14,6 @@ from .context import estimate_history_tokens
 from .hooks import run_hooks
 from .media import MAX_IMAGES, MAX_TOTAL_BYTES, ImageError, describe, image_path_from_text, load_image
 from .prompt import memory_names
-from .sandbox import network_label, status as sandbox_status
 from .providers import Provider, ProviderError, RoutingProvider
 from .session import Session, SessionError
 from .slash import SLASH_COMMANDS, SLASH_DESCRIPTIONS, SlashCommands
@@ -26,13 +25,7 @@ from .util import format_count, format_duration
 
 
 def _prompt_mark() -> str:
-    """Use the ❯ prompt only when the output stream can encode it."""
-    codec = getattr(sys.stdout, "encoding", None) or "utf-8"
-    try:
-        "❯".encode(codec)
-    except (LookupError, UnicodeEncodeError):
-        return "> "
-    return "❯ "
+    return "> "
 
 
 class HeadsApp(SlashCommands):
@@ -157,7 +150,7 @@ class HeadsApp(SlashCommands):
                 rate = result.usage.output_tokens / result.gen_seconds
                 parts.append(f"{rate:.0f} tok/s")
             if parts:
-                self.ui.print_dim("  " + " · ".join(parts))
+                self.ui.print_dim("  " + " - ".join(parts))
         if result.error:
             lower = result.error.lower()
             if "429" in lower or "rate limit" in lower:
@@ -197,7 +190,7 @@ class HeadsApp(SlashCommands):
         window = self._context_window
         if window > 0:
             percent = 100.0 * tokens / window
-            return f"ctx {tokens / 1000:.1f}K/{window / 1000:.0f}K · {percent:.0f}%"
+            return f"ctx {tokens / 1000:.1f}K/{window / 1000:.0f}K - {percent:.0f}%"
         if tokens <= 0:
             return ""
         return f"ctx {tokens / 1000:.1f}K"
@@ -232,13 +225,13 @@ class HeadsApp(SlashCommands):
         connected = bool(known_key or local)
         route_note = ""
         if isinstance(self.provider, RoutingProvider):
-            route_note = f"  ·  {len(self.provider.routes)} routes"
+            route_note = f"  -  {len(self.provider.routes)} routes"
         model = (
             sanitize(self.provider.settings.name)
             + "/"
             + sanitize(self.provider.settings.model)
             + route_note
-            + ("" if connected else "  ·  no API key")
+            + ("" if connected else "  -  no API key")
         )
         title = ui.theme.bold(f"Heads CLI {__version__}")
         mark = terminal_mark() if self.config.ui.get("logo", True) and self.redraw else []
@@ -251,21 +244,9 @@ class HeadsApp(SlashCommands):
                 ui.write_line((line + "   " + side).rstrip())
             ui.write_line("")
         else:
-            ui.write_line(ui.theme.bold("Heads CLI") + ui.theme.dim(f" {__version__}  ·  {model}"))
+            ui.write_line(ui.theme.bold("Heads CLI") + ui.theme.dim(f" {__version__}  -  {model}"))
         ui.print_dim(f"  workspace  {self.config.cwd}")
-        ui.print_dim(f"  session    {self.session.id}  ·  mode {self.agent.policy.mode}")
-        sandbox = sandbox_status(self.config)
-        if sandbox["enabled"]:
-            if sandbox["available"]:
-                network = network_label(
-                    sandbox["network"], sandbox.get("network_enforced", True)
-                )
-                ui.print_dim(
-                    f"  sandbox    {sandbox['backend']}  ·  {sandbox['mode']}"
-                    f"  ·  {network}"
-                )
-            else:
-                ui.notice(f"Sandbox unavailable: {sandbox['detail']}", "warning")
+        ui.print_dim(f"  session    {self.session.id}  -  mode {self.agent.policy.mode}")
         memories = memory_names(self.config.cwd, self.config.project_root, self.config.home)
         if memories:
             ui.print_dim("  memory     " + ", ".join(memories[:4]))
@@ -279,12 +260,12 @@ class HeadsApp(SlashCommands):
             )
             ui.print_dim("  add a key      /api   paste it and Heads detects the provider")
             ui.print_dim(f"  or set env     $env:{env} = \"...\"   then restart")
-            ui.print_dim("  or go local    /provider ollama   ·   /provider lmstudio")
-            ui.print_dim("  check status   /provider   ·   /routing   ·   /help")
-        hint = "  / for commands  ·  Ctrl+J newline  ·  Ctrl+C cancel  ·  Ctrl+D exit"
+            ui.print_dim("  or go local    /provider ollama   -   /provider lmstudio")
+            ui.print_dim("  check status   /provider   -   /routing   -   /help")
+        hint = "  / for commands  -  Ctrl+J newline  -  Ctrl+C cancel  -  Ctrl+D exit"
         if width >= len(hint):
             ui.print_dim(hint)
         else:
-            ui.print_dim("  / for commands  ·  Ctrl+J newline")
-            ui.print_dim("  Ctrl+C cancel  ·  Ctrl+D exit")
+            ui.print_dim("  / for commands  -  Ctrl+J newline")
+            ui.print_dim("  Ctrl+C cancel  -  Ctrl+D exit")
         ui.write_line("")

@@ -101,30 +101,6 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("image not found", err)
 
-    def test_sandbox_flag_is_applied_to_config(self):
-        with FakeOpenAIServer([]) as server:
-            code, out, err = self.run_cli(
-                [
-                    *self.base_args(server),
-                    "--sandbox",
-                    "read-only",
-                    "--sandbox-network",
-                    "--print-config",
-                ]
-            )
-        self.assertEqual(code, 0, err)
-        payload = json.loads(out)
-        self.assertEqual(payload["config"]["sandbox"]["mode"], "read-only")
-        self.assertTrue(payload["config"]["sandbox"]["network"])
-
-    def test_no_sandbox_disables_the_config(self):
-        with FakeOpenAIServer([]) as server:
-            code, out, err = self.run_cli(
-                [*self.base_args(server), "--no-sandbox", "--print-config"]
-            )
-        self.assertEqual(code, 0, err)
-        self.assertEqual(json.loads(out)["config"]["sandbox"]["mode"], "off")
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -174,7 +174,7 @@ DEFAULTS: dict[str, Any] = {
     },
     "shell": {
         "timeout": 120,
-        "max_output": 20000,
+        "max_output": 12000,
         "env_deny": [
             "*_API_KEY",
             "*_TOKEN",
@@ -198,20 +198,10 @@ DEFAULTS: dict[str, Any] = {
         "search": True,
         "timeout": 20,
         "max_bytes": 2_000_000,
-        "max_chars": 20_000,
+        "max_chars": 15_000,
         # Allow fetching loopback/private addresses. Off by default so a
         # prompt-injected page cannot turn web_fetch into an SSRF probe.
         "allow_local": False,
-    },
-    "sandbox": {
-        # Off by default so existing projects behave the same. ``workspace``
-        # allows writes to the workspace and temp directories; ``read-only``
-        # leaves only temp writable. Network is blocked unless enabled.
-        "mode": "off",
-        "network": False,
-        "backend": "auto",
-        "allow_write": [],
-        "docker_image": "debian:stable-slim",
     },
     "hooks": {
         # Each entry is a shell command string, or {"command": ..., "tools": [...]}.
@@ -226,11 +216,11 @@ DEFAULTS: dict[str, Any] = {
     },
     "prompt_cache": True,
     "agent": {
-        "max_turns": 80,
-        "compact_at": 0.82,
-        "keep_recent_turns": 2,
-        "subagent_turns": 12,
-        "max_tool_output": 20000,
+        "max_turns": 120,
+        "compact_at": 0.75,
+        "keep_recent_turns": 1,
+        "subagent_turns": 16,
+        "max_tool_output": 12000,
     },
     "ui": {
         "color": True,
@@ -390,23 +380,10 @@ class Config:
                 "routing.cooldown and routing.auth_cooldown must be >= 0; routing.max_attempts must be >= 1"
             ) from None
 
-        for key in ("permissions", "web", "hooks", "mcp", "sandbox"):
+        for key in ("permissions", "web", "hooks", "mcp"):
             section = raw.get(key)
             if section is not None and not isinstance(section, dict):
                 raise ConfigError(f"{key} must be an object")
-        sandbox = raw.get("sandbox") or {}
-        if sandbox:
-            sandbox_mode = sandbox.get("mode", "off")
-            if sandbox_mode not in ("off", "workspace", "read-only"):
-                raise ConfigError("sandbox.mode must be off, workspace, or read-only")
-            backend = sandbox.get("backend", "auto")
-            if backend not in ("auto", "native", "bwrap", "seatbelt", "docker", "wsl"):
-                raise ConfigError("sandbox.backend must be auto, native, bwrap, seatbelt, docker, or wsl")
-            writes = sandbox.get("allow_write")
-            if writes is not None and not isinstance(writes, list):
-                raise ConfigError("sandbox.allow_write must be an array of paths")
-            if "network" in sandbox and not isinstance(sandbox["network"], bool):
-                raise ConfigError("sandbox.network must be true or false")
         rules = (raw.get("permissions") or {}).get("rules")
         if rules is not None and not isinstance(rules, dict):
             raise ConfigError("permissions.rules must be an object with allow/deny arrays")
@@ -454,10 +431,6 @@ class Config:
     @property
     def web(self) -> dict[str, Any]:
         return self.raw.get("web", {})
-
-    @property
-    def sandbox(self) -> dict[str, Any]:
-        return self.raw.get("sandbox", {})
 
     @property
     def hooks(self) -> dict[str, Any]:
@@ -783,7 +756,6 @@ def example_config() -> str:
         "agent": copy.deepcopy(DEFAULTS["agent"]),
         "shell": copy.deepcopy(DEFAULTS["shell"]),
         "web": copy.deepcopy(DEFAULTS["web"]),
-        "sandbox": copy.deepcopy(DEFAULTS["sandbox"]),
         "hooks": copy.deepcopy(DEFAULTS["hooks"]),
         "mcp": copy.deepcopy(DEFAULTS["mcp"]),
         "ui": copy.deepcopy(DEFAULTS["ui"]),

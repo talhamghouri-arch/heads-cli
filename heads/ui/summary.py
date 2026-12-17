@@ -11,7 +11,7 @@ from .render import sanitize
 def _short(value: Any, limit: int = 90) -> str:
     text = sanitize(str(value or "")).replace("\n", " ").replace("\r", " ").strip()
     if len(text) > limit:
-        return text[: limit - 1] + "…"
+        return text[: limit - 1] + "..."
     return text
 
 

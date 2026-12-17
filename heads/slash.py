@@ -18,7 +18,6 @@ from .agent import create_agent
 from .media import describe, load_image
 from .models import collect_models
 from .providers import RoutingProvider, build_provider, build_routing_provider
-from .sandbox import status as sandbox_status
 from .session import Session
 from .ui.lineedit import read_secret
 from .ui.render import sanitize, terminal_width
@@ -31,7 +30,6 @@ SLASH_COMMANDS = [
     "/permissions", "/compact", "/cost", "/tokens", "/context", "/undo", "/diff", "/init",
     "/memory", "/tools", "/config", "/export", "/transcript", "/commands", "/hooks", "/mcp",
     "/image", "/images", "/clear-images",
-    "/sandbox",
 ]
 
 # Shown beside the command palette. Keep these short: they are one line each.
@@ -71,7 +69,6 @@ SLASH_DESCRIPTIONS = {
     "/image": "attach an image to the next prompt",
     "/images": "list attached images",
     "/clear-images": "remove attached images",
-    "/sandbox": "show or change OS sandboxing for shell commands",
 }
 
 HELP_TEXT = """# Heads commands
@@ -99,7 +96,6 @@ HELP_TEXT = """# Heads commands
 - `/plan` toggle plan mode
 - `/yolo` switch to auto mode for this session
 - `/permissions [reset]` show or clear session approvals
-- `/sandbox [on|off|workspace|read-only|network on|off|backend auto|bwrap|seatbelt|docker]` OS sandbox for shell commands
 - `/undo [n] [--force]` restore file checkpoints
 - `/diff` show git status and diff
 - `/init` have the model write a project `HEADS.md`
@@ -235,9 +231,6 @@ class SlashCommands:
             else:
                 self._show_permissions()
             return False
-        if command == "sandbox":
-            self._sandbox(rest)
-            return False
         if command == "compact":
             if len(self.session.messages) < 4:
                 self.ui.notice("Conversation is too short to compact.")
@@ -271,7 +264,7 @@ class SlashCommands:
                 prefix = f"  {name:<10} "
                 room = max(12, width - len(prefix))
                 if len(description) > room:
-                    description = description[: room - 1] + "…"
+                    description = description[: room - 1] + "..."
                 self.ui.write_line(prefix + description)
             return False
         if command == "config":
@@ -300,48 +293,6 @@ class SlashCommands:
             return False
         self.ui.notice(f"unknown command: /{command} (try /help)", "warning")
         return False
-
-    def _sandbox(self, rest: str) -> None:
-        cfg = self.config.raw.setdefault("sandbox", {})
-        value = " ".join(rest.strip().lower().split())
-        if value:
-            words = value.split()
-            if words[0] in ("on", "enable", "workspace"):
-                cfg["mode"] = "workspace"
-            elif words[0] in ("read-only", "readonly", "ro"):
-                cfg["mode"] = "read-only"
-            elif words[0] in ("off", "disable"):
-                cfg["mode"] = "off"
-            elif words[0] == "network" and len(words) == 2 and words[1] in ("on", "off"):
-                cfg["network"] = words[1] == "on"
-            elif words[0] == "backend" and len(words) == 2:
-                if words[1] not in ("auto", "native", "bwrap", "seatbelt", "docker", "wsl"):
-                    self.ui.notice(
-                        "backend must be auto, native, bwrap, seatbelt, docker, or wsl", "error"
-                    )
-                    return
-                cfg["backend"] = words[1]
-            else:
-                self.ui.notice(
-                    "usage: /sandbox [on|off|workspace|read-only|network on|off|backend NAME]",
-                    "warning",
-                )
-                return
-        info = sandbox_status(self.config)
-        self.ui.write_line("sandbox")
-        self.ui.write_line(f"  mode       {info['mode']}")
-        self.ui.write_line(f"  backend    {info['backend']}")
-        if not info.get("network_enforced", True):
-            self.ui.write_line(f"  network    allowed ({info['backend']} cannot block it)")
-        else:
-            self.ui.write_line(f"  network    {'allowed' if info['network'] else 'blocked'}")
-        if not info["enabled"]:
-            self.ui.print_dim("  shell runs directly; /sandbox on confines commands to the workspace")
-        elif info["available"]:
-            self.ui.print_dim("  applies to new shell commands; /sandbox off disables it")
-        else:
-            self.ui.notice(f"  {info['detail']}", "warning")
-            self.ui.print_dim("  shell commands will fail closed until a backend is available")
 
     def _show_images(self) -> None:
         images = self._pending_images
@@ -468,11 +419,11 @@ class SlashCommands:
         self._model_choices = choices
         providers = len({name for name, _ in choices})
         shown = choices[:120]
-        suffix = "" if len(shown) == len(choices) else f" · {len(shown)} of {len(choices)}"
-        failed = f" · {len(catalog.failures)} failed" if catalog.failures else ""
-        missing = f" · {len(catalog.skipped)} without a key" if catalog.skipped else ""
+        suffix = "" if len(shown) == len(choices) else f" - {len(shown)} of {len(choices)}"
+        failed = f" - {len(catalog.failures)} failed" if catalog.failures else ""
+        missing = f" - {len(catalog.skipped)} without a key" if catalog.skipped else ""
         self.ui.write_line(
-            f"models · {providers} provider{'s' if providers != 1 else ''} · {len(choices)} selectable{suffix}{failed}{missing}"
+            f"models - {providers} provider{'s' if providers != 1 else ''} - {len(choices)} selectable{suffix}{failed}{missing}"
         )
         for index, (name, model) in enumerate(shown, start=1):
             marker = "*" if (name == active_name and model == active_model) else " "
@@ -482,7 +433,7 @@ class SlashCommands:
         self.ui.print_dim("  /model <number> selects from this list; /model <name> sets it directly")
         for name, message in catalog.skipped:
             self.ui.print_dim(
-                f"  · {sanitize(name)}: {sanitize(message)} — add one with /api {sanitize(name)}"
+                f"  - {sanitize(name)}: {sanitize(message)}: add one with /api {sanitize(name)}"
             )
         for name, message in catalog.failures:
             self.ui.print_dim(f"  ! {sanitize(name)}: {sanitize(message)}")
@@ -563,7 +514,7 @@ class SlashCommands:
         if not self.custom_commands:
             self.ui.notice("No custom commands. Add .heads/commands/<name>.md")
             return
-        self.ui.write_line(f"custom commands · {len(self.custom_commands)}")
+        self.ui.write_line(f"custom commands - {len(self.custom_commands)}")
         for name in sorted(self.custom_commands):
             command = self.custom_commands[name]
             self.ui.write_line(f"  /{name:<16} {sanitize(command.description)}")
@@ -578,14 +529,14 @@ class SlashCommands:
             return
         for event in events:
             entries = hooks.get(event) or []
-            self.ui.write_line(f"{event} · {len(entries)}")
+            self.ui.write_line(f"{event} - {len(entries)}")
             for item in entries:
                 if isinstance(item, str):
                     command, scope = item, ""
                 elif isinstance(item, dict):
                     command = str(item.get("command") or "")
                     tools = item.get("tools")
-                    scope = " · " + ", ".join(map(str, tools)) if isinstance(tools, list) and tools else ""
+                    scope = " - " + ", ".join(map(str, tools)) if isinstance(tools, list) and tools else ""
                 else:
                     continue
                 self.ui.write_line(f"  {sanitize(command)}{sanitize(scope)}")
@@ -605,7 +556,7 @@ class SlashCommands:
             self.ui.write_line(f"  {sanitize(str(name)):<14} {sanitize(command)}")
         tools = self.config.mcp_tools()
         if tools:
-            self.ui.write_line(f"  tools · {len(tools)}")
+            self.ui.write_line(f"  tools - {len(tools)}")
             for tool in tools:
                 self.ui.write_line(f"    {sanitize(tool.name)}")
         for name, message in self.config.mcp_errors():
@@ -618,7 +569,7 @@ class SlashCommands:
         input_tokens = int(usage.get("input_tokens", 0))
         output_tokens = int(usage.get("output_tokens", 0))
         self.ui.write_line(
-            f"requests {usage.get('requests', 0)} · input {format_count(input_tokens)} · output {format_count(output_tokens)}"
+            f"requests {usage.get('requests', 0)} - input {format_count(input_tokens)} - output {format_count(output_tokens)}"
         )
         prices = self.config.raw.get("prices") or {}
         entry: dict[str, Any] | None = None

@@ -251,7 +251,7 @@ def sanitize_label(value: Any) -> str:
 
 def _short(message: str, limit: int = 220) -> str:
     cleaned = " ".join(str(message).split())
-    return cleaned if len(cleaned) <= limit else cleaned[: limit - 1] + "…"
+    return cleaned if len(cleaned) <= limit else cleaned[: limit - 1] + "..."
 
 
 def build_routing_provider(

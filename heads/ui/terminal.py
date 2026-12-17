@@ -31,20 +31,10 @@ def _interactive() -> bool:
         return False
 
 
-def _glyphs() -> bool:
-    codec = getattr(sys.stdout, "encoding", None) or "utf-8"
-    try:
-        "❯".encode(codec)
-        "✓".encode(codec)
-    except (LookupError, UnicodeEncodeError):
-        return False
-    return True
-
-
 def _fit(text: str, width: int) -> str:
     if width <= 1 or len(text) <= width:
         return text
-    return text[: width - 1] + "…"
+    return text[: width - 1] + "..."
 
 
 def choose_option(
@@ -67,7 +57,7 @@ def choose_option(
     index = max(0, min(default, count - 1))
     shortcuts = shortcuts or {}
     width = max(20, terminal_width() - 10)
-    marker = "❯" if _glyphs() else ">"
+    marker = ">"
     labels = [_fit(label, width) for label in options]
 
     def render(redraw: bool) -> None:
@@ -133,7 +123,7 @@ class TerminalUI(UI):
 
     def request_start(self) -> None:
         self.spinner.stop()
-        self.renderer = StreamRenderer(self.theme, marker=self.theme.cyan("● "), animate=self.redraw)
+        self.renderer = StreamRenderer(self.theme, marker=self.theme.cyan("* "), animate=self.redraw)
         self._text_started = False
         self.spinner.start("thinking")
 
@@ -166,7 +156,7 @@ class TerminalUI(UI):
         self._blank()
         summary = sanitize(describe_call(name, args))
         suffix = self.theme.dim(f"({summary})") if summary else ""
-        sys.stdout.write(self.theme.cyan("  ● ") + self.theme.bold(sanitize(name)) + suffix + "\n")
+        sys.stdout.write(self.theme.cyan("  * ") + self.theme.bold(sanitize(name)) + suffix + "\n")
         approval_already_showed = self._preview_printed
         self._preview_printed = False
         self._diff_printed = approval_already_showed
@@ -211,7 +201,7 @@ class TerminalUI(UI):
 
         heading = sanitize(title or tool_line(name, args))
         sys.stdout.write(
-            self.theme.yellow("  ● ")
+            self.theme.yellow("  * ")
             + self.theme.bold(heading)
             + " "
             + self.theme.dim(f"({sanitize(name)})")
@@ -230,10 +220,10 @@ class TerminalUI(UI):
                     sys.stdout.write(self.theme.dim(f"    ... {len(lines) - 30} more lines") + "\n")
         if reason:
             sys.stdout.write(self.theme.dim("    " + sanitize(reason)) + "\n")
-        arrows = "↑/↓" if _glyphs() else "up/down"
+        arrows = "up/down"
         sys.stdout.write(
             self.theme.dim(
-                f"    {arrows} choose · Enter confirm · y allow · a always · n/Esc deny"
+                f"    {arrows} choose - Enter confirm - y allow - a always - n/Esc deny"
             )
             + "\n"
         )
@@ -247,15 +237,13 @@ class TerminalUI(UI):
             shortcuts={"y": 0, "a": 1, "n": 2},
         )
         if choice == 0:
-            summary = self.theme.green(("✓ " if _glyphs() else "") + "allowed once")
+            summary = self.theme.green("allowed once")
             answer = "yes"
         elif choice == 1:
-            summary = self.theme.green(
-                ("✓ " if _glyphs() else "") + f"allowed {sanitize(name)} for this session"
-            )
+            summary = self.theme.green(f"allowed {sanitize(name)} for this session")
             answer = "always"
         else:
-            summary = self.theme.red(("✕ " if _glyphs() else "") + "denied")
+            summary = self.theme.red("denied")
             answer = "no"
         sys.stdout.write("  " + summary + "\n")
         sys.stdout.flush()
@@ -294,7 +282,7 @@ class TerminalUI(UI):
         self._flush_stream()
         marker = self.theme.red("error") if output.is_error else self.theme.green("ok")
         display = sanitize(output.display or name)
-        sys.stdout.write(self.theme.dim("    ⎿  ") + (self.theme.red(display) if output.is_error else self.theme.dim(display)) + "\n")
+        sys.stdout.write(self.theme.dim("    -  ") + (self.theme.red(display) if output.is_error else self.theme.dim(display)) + "\n")
         if name == "todo_write" and output.data.get("todos") is not None:
             for item in output.data.get("todos") or []:
                 mark = {"pending": "[ ]", "in_progress": "[~]", "completed": "[x]"}.get(item.get("status"), "[ ]")
@@ -323,7 +311,7 @@ class TerminalUI(UI):
             color = self.theme.yellow if level == "warning" else self.theme.red
             sys.stdout.write(color("  ! ") + text + "\n")
         else:
-            sys.stdout.write(self.theme.dim("  · " + text) + "\n")
+            sys.stdout.write(self.theme.dim("  - " + text) + "\n")
         sys.stdout.flush()
         self._at_blank = False
 

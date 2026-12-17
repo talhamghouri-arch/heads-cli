@@ -16,7 +16,7 @@ import time
 import uuid
 from typing import Any
 
-from ..sandbox import plan as sandbox_plan
+
 from ..util import format_duration
 from .base import Tool, ToolContext, ToolOutput
 from .shell import _clean_env, _kill_tree, _shell_argv
@@ -124,14 +124,14 @@ def background_tool(ctx: ToolContext, args: dict[str, Any]) -> ToolOutput:
     table = _table(ctx)
     if _running(table) >= MAX_JOBS:
         raise ValueError(f"{MAX_JOBS} background jobs are already running; stop one first")
-    sandbox = sandbox_plan(command, _shell_argv(command), workdir, ctx.config)
+    argv = _shell_argv(command)
     kwargs: dict[str, Any] = {}
     if os.name == "nt":
         kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
     else:
         kwargs["start_new_session"] = True
     process = subprocess.Popen(
-        sandbox.argv,
+        argv,
         cwd=str(workdir),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
@@ -141,10 +141,9 @@ def background_tool(ctx: ToolContext, args: dict[str, Any]) -> ToolOutput:
     )
     job = _Job(command, process, ctx.relative(workdir))
     table[job.id] = job
-    label = f" ({sandbox.label()})" if sandbox.enabled else ""
     return ToolOutput(
         text=(
-            f"Started job {job.id} in the background{label}.\n"
+            f"Started job {job.id} in the background.\n"
             f"$ {command}\n"
             f"Use shell_output with id {job.id} to read it, and shell_kill to stop it."
         ),
@@ -171,7 +170,7 @@ def output_tool(ctx: ToolContext, args: dict[str, Any]) -> ToolOutput:
     else:
         tail = "The job has finished."
     return ToolOutput(
-        text=f"[{job.id}] {status} · {elapsed}\n$ {job.command}\n\n{body}\n\n{tail}",
+        text=f"[{job.id}] {status} - {elapsed}\n$ {job.command}\n\n{body}\n\n{tail}",
         display=f"Background {job.id} ({status})",
         detail=f"$ {job.command}\n{body}",
         is_error=(not job.running and job.exit_code not in (0, None)),

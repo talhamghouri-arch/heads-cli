@@ -209,7 +209,7 @@ class ContextMeterTests(unittest.TestCase):
             app, _ = build_app(tmp)
             app._context_tokens = 12_400
             app._context_window = 128_000
-            self.assertEqual(app._status_text(), "ctx 12.4K/128K · 10%")
+            self.assertEqual(app._status_text(), "ctx 12.4K/128K - 10%")
 
     def test_status_text_without_a_window(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -314,48 +314,6 @@ class ImageCommandTests(unittest.TestCase):
             self.assertEqual(len(app.session.messages), 0)
             self.assertEqual(len(app._pending_images), 1)
             self.assertEqual(app._pending_images[0]["name"], "shot.png")
-
-
-class SandboxCommandTests(unittest.TestCase):
-    def test_toggle_and_options(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            app, _ = build_app(tmp)
-            with contextlib.redirect_stdout(io.StringIO()):
-                app._slash("/sandbox on")
-            self.assertEqual(app.config.raw["sandbox"]["mode"], "workspace")
-            with contextlib.redirect_stdout(io.StringIO()):
-                app._slash("/sandbox read-only")
-                app._slash("/sandbox network on")
-                app._slash("/sandbox backend docker")
-            self.assertEqual(app.config.raw["sandbox"]["mode"], "read-only")
-            self.assertTrue(app.config.raw["sandbox"]["network"])
-            self.assertEqual(app.config.raw["sandbox"]["backend"], "docker")
-            with contextlib.redirect_stdout(io.StringIO()):
-                app._slash("/sandbox off")
-            self.assertEqual(app.config.raw["sandbox"]["mode"], "off")
-
-    def test_status_reports_the_backend_and_network(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            app, _ = build_app(tmp)
-            buffer = io.StringIO()
-            with contextlib.redirect_stdout(buffer):
-                app._slash("/sandbox workspace")
-            text = buffer.getvalue()
-            self.assertIn("sandbox", text)
-            self.assertIn("mode", text)
-            self.assertIn("network", text)
-            # The native Windows backend cannot block network access.
-            self.assertTrue(
-                "blocked" in text or "allowed" in text or "not restricted" in text
-            )
-
-    def test_bad_usage_is_reported(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            app, _ = build_app(tmp)
-            buffer = io.StringIO()
-            with contextlib.redirect_stdout(buffer):
-                app._slash("/sandbox maybe")
-            self.assertIn("usage: /sandbox", buffer.getvalue())
 
 
 if __name__ == "__main__":

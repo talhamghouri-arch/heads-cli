@@ -80,7 +80,7 @@ class ApprovalTests(unittest.TestCase):
         self.assertIn("Run shell command", text)
         self.assertIn("(shell)", text)
         self.assertIn("$ git status", text)
-        self.assertIn("↑/↓ choose", text)
+        self.assertIn("up/down choose", text)
         self.assertNotIn("[y]es", text)
         self.assertIn("allowed shell for this session", text)
 

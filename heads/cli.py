@@ -32,7 +32,6 @@ def _parser() -> argparse.ArgumentParser:
             "  heads -p \"write a test\" --yolo  headless with tool approvals disabled\n"
             "  heads --provider ollama --model qwen2.5-coder:7b\n"
             "  heads --resume 20261207-120000-a1b2\n"
-            "  heads --sandbox                 shell in an OS sandbox (writes confined)\n"
             "  heads --ide                    editor bridge (JSON-RPC over stdio)\n"
         ),
     )
@@ -59,27 +58,6 @@ def _parser() -> argparse.ArgumentParser:
     mode_group.add_argument("--plan", action="store_true", help="read-only analysis/planning mode")
     parser.add_argument("--resume", metavar="SESSION_ID", help="resume a saved session")
     parser.add_argument("-c", "--continue", dest="continue_session", action="store_true", help="resume the most recent session")
-    sandbox_group = parser.add_mutually_exclusive_group()
-    sandbox_group.add_argument(
-        "--sandbox",
-        nargs="?",
-        const="workspace",
-        choices=["workspace", "read-only"],
-        help="run shell commands in an OS sandbox (writes confined; default workspace)",
-    )
-    sandbox_group.add_argument(
-        "--no-sandbox",
-        dest="sandbox",
-        action="store_const",
-        const="off",
-        help="disable the OS sandbox for this run",
-    )
-    parser.add_argument("--sandbox-network", action="store_true", help="allow network access inside the sandbox")
-    parser.add_argument(
-        "--sandbox-backend",
-        choices=["auto", "native", "bwrap", "seatbelt", "docker", "wsl"],
-        help="override sandbox backend detection",
-    )
     parser.add_argument(
         "--image",
         action="append",
@@ -209,12 +187,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         config = Config.load(cwd=cwd, config_path=config_file)
         config.mode = _mode_from_args(args, config)
-        if args.sandbox is not None:
-            config.raw.setdefault("sandbox", {})["mode"] = args.sandbox
-        if args.sandbox_network:
-            config.raw.setdefault("sandbox", {})["network"] = True
-        if args.sandbox_backend:
-            config.raw.setdefault("sandbox", {})["backend"] = args.sandbox_backend
         if args.max_turns is not None:
             if args.max_turns < 1:
                 raise ConfigError("--max-turns must be at least 1")

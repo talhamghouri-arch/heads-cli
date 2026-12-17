@@ -148,7 +148,7 @@ class RenderTests(unittest.TestCase):
 
     def test_stream_renderer_live_partial_line(self):
         stream = io.StringIO()
-        renderer = StreamRenderer(Theme(False), stream, marker="● ", animate=True)
+        renderer = StreamRenderer(Theme(False), stream, marker="* ", animate=True)
         renderer.feed("Hel")
         self.assertIn("Hel", stream.getvalue())
         renderer._last_live = 0
@@ -156,20 +156,20 @@ class RenderTests(unittest.TestCase):
         self.assertGreaterEqual(stream.getvalue().count("\x1b[2K"), 2)
         renderer.feed("\n")
         text = stream.getvalue()
-        self.assertIn("● Hello\n", text)
+        self.assertIn("* Hello\n", text)
         renderer.finish()
 
     def test_stream_renderer_marker_is_not_repeated_on_continuations(self):
         stream = io.StringIO()
-        renderer = StreamRenderer(Theme(False), stream, marker="● ", animate=True)
+        renderer = StreamRenderer(Theme(False), stream, marker="* ", animate=True)
         renderer.feed("Hello\nWorld\n")
         renderer.finish()
         text = stream.getvalue()
-        self.assertIn("● Hello\n  World\n", text)
+        self.assertIn("* Hello\n  World\n", text)
 
     def test_stream_renderer_live_code_gutter(self):
         stream = io.StringIO()
-        renderer = StreamRenderer(Theme(False), stream, marker="● ", animate=True)
+        renderer = StreamRenderer(Theme(False), stream, marker="* ", animate=True)
         renderer.feed("```python\nprint(1)")
         self.assertIn("print(1)", stream.getvalue())
         renderer.finish()

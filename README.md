@@ -103,7 +103,7 @@ Anthropic uses the Messages API. Every other hosted provider uses its OpenAI-com
 
 If no key is exported, run `/api` inside the REPL. Heads shows a hidden prompt, then:
 
-1. Identifies the issuer from the key format — Anthropic (`sk-ant-`), OpenRouter (`sk-or-`), Groq (`gsk_`), Grok (`xai-`), Google (`AIza`), OpenAI project keys, or GLM's dotted format.
+1. Identifies the issuer from the key format: Anthropic (`sk-ant-`), OpenRouter (`sk-or-`), Groq (`gsk_`), Grok (`xai-`), Google (`AIza`), OpenAI project keys, or GLM's dotted format.
 2. Verifies the key with one cheap request to that provider, so a mistyped or revoked key fails right away instead of on your first prompt. A bare `sk-` key is checked against both OpenAI and DashScope.
 3. Saves it to `~/.heads/config.json` under `providers.<name>.api_key` (owner-readable only on POSIX) and switches to that provider.
 
@@ -112,8 +112,8 @@ If no key is exported, run `/api` inside the REPL. Heads shows a hidden prompt, 
   Paste a key for OpenAI, Anthropic, Grok, OpenRouter, Groq,
   Google AI Studio, Qwen, or GLM. It stays hidden and is never echoed.
   API key: ********
-  · Saved the anthropic key to C:\Users\you\.heads\config.json.
-  · Using anthropic/claude-sonnet-4-5.
+  - Saved the anthropic key to C:\Users\you\.heads\config.json.
+  - Using anthropic/claude-sonnet-4-5.
 ```
 
 The key is read with echo disabled and bypasses the line editor, so it never enters `history.json` or a session transcript; `/config` redacts it. Pass a provider name (`/api anthropic`) to skip detection when you already know which service issued it. On shared machines, environment variables are still the safer option; a saved `api_key` takes precedence over `api_key_env`.
@@ -174,7 +174,7 @@ Select it with `--tool-protocol prompted` or in provider config. The two protoco
 | `plan` | Read-only; produces analysis and a plan |
 | `readonly` | Read-only; writes and shell are denied |
 
-When a tool needs approval, the prompt shows the tool, a real preview (the exact diff for edits, the full command for shell), and the reason. Pick with `↑`/`↓` (or `j`/`k`), confirm with `Enter`, or use the one-key shortcuts: `y` allow once, `a` always allow, `n` or `Esc` deny. An `always` grant is scoped to the exact file path or exact command and persists in the session. `/permissions reset` clears grants.
+When a tool needs approval, the prompt shows the tool, a real preview (the exact diff for edits, the full command for shell), and the reason. Pick with `up`/`down` (or `j`/`k`), confirm with `Enter`, or use the one-key shortcuts: `y` allow once, `a` always allow, `n` or `Esc` deny. An `always` grant is scoped to the exact file path or exact command and persists in the session. `/permissions reset` clears grants.
 
 Paths outside the workspace are not silently refused. A write, edit, read, or shell `workdir` that leaves the workspace asks for approval first, even in `auto` mode; `always` keeps that exact location available for the rest of the session, and `yes` covers only that call. `plan` and `readonly` still deny outside writes.
 
@@ -198,90 +198,6 @@ Modes are a coarse switch. For finer control, add pattern rules under `permissio
 ```
 
 Deny rules are a hard boundary: they win over `auto` mode, allowlists, and earlier session grants. Allow rules let a call skip the approval prompt (and can explicitly allow an outside path). Protected paths and dangerous-command patterns still apply first.
-
-## Sandbox
-
-Shell commands can run inside an OS-level sandbox. The policy is deliberately
-small: reads are allowed, writes are limited to the workspace or temp, and
-network access is off unless enabled.
-
-```bash
-heads --sandbox                  # writes workspace + temp
-heads --sandbox read-only        # writes temp only
-heads --sandbox --sandbox-network
-heads --sandbox --sandbox-backend native
-heads --no-sandbox               # override a config file for this run
-```
-
-In the REPL, `/sandbox` shows the current policy; `/sandbox on`, `/sandbox
-read-only`, `/sandbox network on`, `/sandbox backend native`, and `/sandbox off`
-change it for the session. The same fields live in `config.json`:
-
-```json
-{
-  "sandbox": {
-    "mode": "workspace",
-    "network": false,
-    "backend": "auto",
-    "allow_write": [".cache"],
-    "docker_image": "debian:stable-slim"
-  }
-}
-```
-
-| Platform | Backend | Notes |
-| --- | --- | --- |
-| Windows | `native` | Heads' own sandbox. No admin rights, no WSL, no Docker. Writes are confined. Network is not blocked. Shell is `cmd.exe`. |
-| Windows | `docker` | Requires Docker Desktop and a running daemon. Blocks network. |
-| Windows | `wsl` | Default WSL distro with bubblewrap. Blocks network. |
-| Linux | `bwrap` | Recommended; uses user namespaces |
-| macOS | `seatbelt` | Built in, deprecated by Apple but functional |
-
-`backend: "auto"` picks `native` on Windows, then Docker, then WSL with
-bubblewrap. On Linux it picks bubblewrap, and Seatbelt on macOS. If the backend
-is missing, shell calls fail closed with an explanation; they never fall back to
-running unsandboxed. `allow_write` extends the writable set inside the sandbox.
-`network: true` is needed for package installs and remote builds.
-
-### Native Windows backend
-
-`native` needs no administrator. Heads starts each command with a
-write-restricted token that carries the `WRITE RESTRICTED` SID
-(`S-1-5-33`). Windows checks a write twice: once with your normal SIDs, once
-with that SID. Heads adds an access rule for the SID only to the workspace,
-the `allow_write` paths, and the temp directory, then removes the rule when
-the command ends. Reads use your normal access, so the toolchain and system
-files stay readable.
-
-Two limits:
-
-- **Network is not blocked.** Without an administrator firewall rule this
-token cannot stop sockets. The status line says `network not restricted`. Use
-`docker` or `wsl` when network isolation is required.
-- **Reads are not confined.** The command can read every file you can read,
-including credentials outside the workspace. This backend confines writes.
-
-The command runs in the same kind of shell as a normal command (PowerShell when
-available, `cmd` otherwise), so Windows syntax works as usual. The token also
-drops every privilege except `SeChangeNotifyPrivilege` and makes
-`BUILTIN\Administrators` deny-only. An elevated session therefore cannot use
-debug or take-ownership rights inside the sandbox.
-
-The `WRITE RESTRICTED` SID is added to the window station and desktop for the
-duration of a command and then removed, because Windows needs it to start the
-program. The workspace rule stays after a run: it is inert for every process
-that does not carry the SID, and keeping it means a long command never blocks
-another one. A run in read-only mode clears the workspace rule first. A program
-that needs a named shared memory section (some MSYS2 tools from a Git Bash
-`usr/bin`, for example) may fail inside the token. Programs in `System32`,
-Python, and Git for Windows work.
-
-Docker and WSL run the command with `sh -lc`, so Windows PowerShell syntax does
-not apply in those backends. The sandbox covers the Linux view of the
-filesystem; mount or image the toolchain you need. WSL interop is disabled in
-the sandbox so a Windows executable cannot escape the namespace. File tools are
-not routed through the OS sandbox; they are already confined by the permission
-policy and modes.
 
 ## Web access
 
@@ -372,14 +288,16 @@ rejected until the first finishes.
 
 ## Interactive UI
 
-Model text is streamed token by token as the provider sends it; partial lines redraw in place instead of appearing in one block when the response finishes. Each turn ends with a compact usage line such as `1 tool · 6.4k tokens · 2.8s · 42 tok/s`. The rate is completion tokens divided by time spent inside provider streams, so tool execution does not distort it.
+Model text is streamed token by token as the provider sends it; partial lines redraw in place instead of appearing in one block when the response finishes. Each turn ends with a compact usage line such as `1 tool - 6.4k tokens - 2.8s - 42 tok/s`. The rate is completion tokens divided by time spent inside provider streams, so tool execution does not distort it.
 
 A context meter sits at the right of the line above the prompt:
 
 ```text
-                                              ctx 12.4K/128K · 10%
-❯
+                                              ctx 12.4K/128K - 10%
+> 
 ```
+
+Set `context_window` to the true limit of your model. The default is 128000. Set it lower (for example 32000 or 64000) for small local models. Set it higher only if your model supports it. Heads compacts old turns at 75% of the window (`agent.compact_at`) and keeps the most recent turn (`agent.keep_recent_turns`).
 
 `Ctrl+G`, `/context`, or a left click on that line opens a breakdown of prompt tokens, completion tokens, window size, message count, and the active model. Mouse reporting is enabled only while the prompt is active; set `ui.mouse` to `false` (or `HEADS_NO_MOUSE=1`) to keep click-drag text selection working without Shift.
 
@@ -439,7 +357,7 @@ The main agent reads the reports, checks disputed claims, and performs all edits
 | `/models` | List selectable models from every configured provider, numbered for `/model <n>` |
 | `/api [provider]` | Paste a key; detect the provider, verify, save, and switch |
 | `/undo [count] [--force]` | Restore file checkpoints |
-| `/sandbox [on\|off\|read-only\|network on\|off]` | Show or change OS sandboxing for shell commands |
+
 | `/commands`, `/hooks`, `/mcp` | Inspect custom commands, lifecycle hooks, and MCP servers |
 | `/diff`, `/cost`, `/compact`, `/memory` | Inspect changes, usage, context, and project instructions |
 
@@ -453,10 +371,9 @@ Heads reads `HEADS.md`, `AGENTS.md`, and `CLAUDE.md` from the workspace and its 
 
 ## Security model
 
-This is a coding agent. When the sandbox is enabled, shell subprocesses are OS-isolated; when it is off, they run with your privileges, and `auto` mode can change files without asking. The built-in protections are:
+This is a coding agent. Shell commands run with your privileges, and `auto` mode can change files without asking. The built-in protections are:
 
 - Workspace path confinement, including symlink resolution for file tools and discovery results; leaving the workspace requires an explicit approval
-- Optional OS sandbox for shell commands: bubblewrap on Linux, Seatbelt on macOS, Docker on Windows; fail-closed when the backend is unavailable
 - Protected `.git` and `.heads` directories by default
 - Exact diff previews before edits, with approvals when configured
 - Secret environment variables scrubbed from child processes by default
