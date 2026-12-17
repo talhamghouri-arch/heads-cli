@@ -13,7 +13,6 @@ import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 
-
 PROJECT_MARKERS = (".git", ".heads", "pyproject.toml", "package.json", "Cargo.toml", "go.mod")
 
 # Resolved at import so a later environment scrub (tests, sandboxes) still

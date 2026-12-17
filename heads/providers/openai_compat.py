@@ -7,7 +7,6 @@ DeepSeek, Groq, and anything else that implements the same wire format.
 from __future__ import annotations
 
 import json
-import socket
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -202,7 +201,7 @@ class OpenAICompatibleProvider(Provider):
             stop_reason = ""
             usage = Usage()
             finished = False
-            for event, data in iter_sse(response):
+            for _event, data in iter_sse(response):
                 if not data:
                     continue
                 data = data.strip()

@@ -99,6 +99,7 @@ class Provider(ABC):
 
     def set_notifier(self, callback: Callable[[str, str], None] | None) -> None:
         """Attach a ``(text, level)`` sink for provider-level progress events."""
+        return None
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}({self.settings.name}:{self.settings.model})"

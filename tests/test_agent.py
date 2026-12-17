@@ -3,20 +3,18 @@
 from __future__ import annotations
 
 import base64
-import json
 import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from heads.agent import Agent, create_agent
+from heads.agent import Agent
 from heads.config import Config
 from heads.permissions import PermissionPolicy
 from heads.session import Session
-from heads.tools import default_registry, read_only_registry
-from heads.ui.base import CollectingUI, UI
-from heads.tools.base import ToolOutput
+from heads.tools import default_registry
+from heads.ui.base import CollectingUI
 from tests.helpers import ScriptedProvider, make_settings
 
 

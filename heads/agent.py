@@ -24,8 +24,7 @@ from .tools import (
     edit_registry,
     read_only_registry,
 )
-from .tools.base import Tool
-from .ui.base import NullUI, UI
+from .ui.base import UI, NullUI
 from .util import estimate_tokens
 
 

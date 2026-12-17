@@ -111,7 +111,7 @@ def task_tool(ctx: ToolContext, args: dict[str, Any]) -> ToolOutput:
     return ToolOutput(
         text=f"Subagent reports ({len(items)} investigations):\n\n{body}",
         display=display,
-        detail="\n".join(f"- {description}: {len(report)} chars" for (description, _), report in zip(items, reports)),
+        detail="\n".join(f"- {description}: {len(report)} chars" for (description, _), report in zip(items, reports, strict=True)),
         is_error=failures == len(items),
         data={"tasks": [description for description, _ in items], "failed": failures},
     )

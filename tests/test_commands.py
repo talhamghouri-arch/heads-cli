@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from heads.commands import discover_commands, expand_command
+from heads.config import Config
+from heads.slash import SlashCommands
 
 
 class CommandTests(unittest.TestCase):
@@ -53,6 +58,38 @@ class CommandTests(unittest.TestCase):
         self.write(self.cwd / ".heads" / "commands", "empty", "   ")
         commands = discover_commands(self.cwd, self.home)
         self.assertEqual(commands, {})
+
+
+class _FakeSlashApp(SlashCommands):
+    def __init__(self, config):
+        self.config = config
+        self.lines: list[str] = []
+        self.notices: list[tuple[str, str]] = []
+        self.ui = SimpleNamespace(
+            write_line=self.lines.append,
+            print_dim=self.lines.append,
+            show_markdown=self.lines.append,
+            notice=lambda text, level="info": self.notices.append((text, level)),
+        )
+
+
+class BuiltinSlashTests(unittest.TestCase):
+    def test_memory_lists_and_shows_project_instructions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp) / "repo"
+            home = Path(tmp) / "home"
+            cwd.mkdir()
+            home.mkdir()
+            (cwd / "HEADS.md").write_text("Use pytest for checks.\n", encoding="utf-8")
+            with patch.dict(os.environ, {"HEADS_HOME": str(home)}):
+                config = Config.load(cwd)
+                app = _FakeSlashApp(config)
+                app._slash("/memory")
+                self.assertTrue(any("HEADS.md" in line for line in app.lines))
+                self.assertEqual(app.notices, [])
+                app.lines.clear()
+                app._slash("/memory show")
+                self.assertTrue(any("Use pytest for checks." in line for line in app.lines))
 
 
 if __name__ == "__main__":

@@ -18,7 +18,6 @@ from heads.tools import ToolContext, default_registry
 from heads.tools import web as web_module
 from heads.tools.web import html_to_text, parse_ddg_results, validate_url, web_tools
 
-
 PAGE = """<!doctype html>
 <html><head><title>Heads Test Page</title>
 <style>.hidden { display: none; }</style>

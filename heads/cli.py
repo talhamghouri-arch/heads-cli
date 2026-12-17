@@ -8,15 +8,14 @@ import sys
 from pathlib import Path
 from typing import Sequence
 
-from . import PROGRAM, __version__
+from . import __version__
 from .agent import create_agent
-from .config import Config, ConfigError, VALID_MODES
+from .config import VALID_MODES, Config, ConfigError
 from .hooks import run_hooks
 from .media import ImageError
 from .providers import ProviderError, RoutingProvider, build_provider, build_routing_provider
 from .session import Session, SessionError
 from .ui.plain import PlainUI
-from .util import format_duration
 
 
 def _parser() -> argparse.ArgumentParser:

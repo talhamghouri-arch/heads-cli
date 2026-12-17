@@ -58,5 +58,6 @@ Commands are also in the Command Palette under `Heads:`.
 ## Notes
 
 The extension is plain JavaScript with no build step and no runtime
-dependencies. It speaks the protocol documented in `editors/README.md`, so a
+dependencies. Run `node --test test/` from this folder (or `npm test`) to check
+the extension without a VS Code host. It speaks the protocol documented in `editors/README.md`, so a
 broken bridge can be debugged with the `heads --ide` smoke test there.

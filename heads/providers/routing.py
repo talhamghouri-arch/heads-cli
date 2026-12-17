@@ -111,8 +111,8 @@ class RoutingProvider(Provider):
             route = self.routes[index]
             emitted = [False]
 
-            def stream(chunk: str, _index=index) -> None:
-                emitted[0] = True
+            def stream(chunk: str, _index=index, _emitted=emitted) -> None:
+                _emitted[0] = True
                 if on_text:
                     on_text(chunk)
 

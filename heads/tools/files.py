@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from ..util import display_width, truncate_middle
+from ..util import truncate_middle
 from .base import (
     IGNORED_DIRS,
     MAX_READ_BYTES,

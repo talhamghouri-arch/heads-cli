@@ -11,18 +11,18 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from .agent import create_agent
 from .apikey import detect_provider, save_api_key
 from .commands import expand_command
 from .config import ConfigError, example_config
-from .agent import create_agent
-from .media import describe, load_image
+from .media import describe
 from .models import collect_models
+from .prompt import discover_memory
 from .providers import RoutingProvider, build_provider, build_routing_provider
 from .session import Session
 from .ui.lineedit import read_secret
 from .ui.render import sanitize, terminal_width
 from .util import format_count
-
 
 SLASH_COMMANDS = [
     "/help", "/exit", "/quit", "/clear", "/new", "/resume", "/sessions",

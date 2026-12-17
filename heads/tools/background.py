@@ -16,7 +16,6 @@ import time
 import uuid
 from typing import Any
 
-
 from ..util import format_duration
 from .base import Tool, ToolContext, ToolOutput
 from .shell import _clean_env, _kill_tree, _shell_argv

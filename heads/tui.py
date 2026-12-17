@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import shutil
-import sys
 
 from . import __version__
 from .agent import Agent, TurnResult, create_agent

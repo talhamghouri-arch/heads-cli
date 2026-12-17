@@ -15,7 +15,6 @@ from heads.config import Config
 from heads.permissions import PermissionPolicy
 from heads.session import Session
 from heads.tools import ToolContext, default_registry
-from heads.tools.base import ToolRegistry
 
 
 class ToolTestCase(unittest.TestCase):

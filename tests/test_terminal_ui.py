@@ -58,7 +58,6 @@ class ChooseOptionTests(unittest.TestCase):
 
 class ApprovalTests(unittest.TestCase):
     def build_ui(self):
-        from heads.config import Config
         from heads.ui.terminal import TerminalUI
 
         config = mock.Mock()

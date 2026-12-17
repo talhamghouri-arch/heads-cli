@@ -389,11 +389,15 @@ Do not run `--yolo` on an untrusted repository or paste secrets into a prompt. C
 ## Development
 
 ```bash
-python -m unittest discover -s tests -v
+python -m pip install coverage ruff
+python -m ruff check heads tests
 python -m compileall -q heads tests
+python -m coverage run -m unittest discover -s tests -v
+python -m coverage report
+node --test editors/vscode/test/
 ```
 
-CI runs the same two checks on Linux, macOS, and Windows (`.github/workflows/ci.yml`). The Linux job also covers the symlink path-confinement tests, which skip on Windows when creating symlinks needs elevated privileges.
+CI runs lint, compile, and the test suite with a 65% coverage gate on Linux, macOS, and Windows (`.github/workflows/ci.yml`). A separate job syntax-checks the VS Code extension and runs its Node tests. The Linux job also covers the symlink path-confinement tests, which skip on Windows when creating symlinks needs elevated privileges.
 
 The test suite uses stdlib `unittest` and local fake OpenAI/Anthropic SSE servers. It covers provider streaming and tool-call assembly, the agent loop, approvals, pattern rules and grants, prompted tools, compaction, sessions and undo, path confinement, shell streaming and scrubbing, Unicode/CRLF edits, terminal escape injection, web fetching and SSRF guards, custom commands, hooks, MCP tool calls, the editor bridge (framing, streaming, approvals, cancel, sessions), and end-to-end headless CLI runs.
 

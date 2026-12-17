@@ -5,6 +5,10 @@ __pycache__/
 build/
 dist/
 
+# Tool caches and reports
+.coverage
+.ruff_cache/
+
 # Environments
 .venv/
 venv/

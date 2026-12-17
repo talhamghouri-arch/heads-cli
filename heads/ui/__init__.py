@@ -1,6 +1,6 @@
 """UI implementations."""
 
-from .base import CollectingUI, NullUI, UI
+from .base import UI, CollectingUI, NullUI
 from .plain import PlainUI
 from .terminal import TerminalUI
 

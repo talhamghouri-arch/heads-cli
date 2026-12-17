@@ -11,9 +11,9 @@ from ..tools.base import ToolOutput
 from .base import UI
 from .lineedit import read_key
 from .render import (
-    Theme,
     Spinner,
     StreamRenderer,
+    Theme,
     color_enabled,
     enable_windows_ansi,
     print_diff,
@@ -280,7 +280,6 @@ class TerminalUI(UI):
     def tool_result(self, name: str, output: ToolOutput) -> None:
         self.spinner.stop()
         self._flush_stream()
-        marker = self.theme.red("error") if output.is_error else self.theme.green("ok")
         display = sanitize(output.display or name)
         sys.stdout.write(self.theme.dim("    -  ") + (self.theme.red(display) if output.is_error else self.theme.dim(display)) + "\n")
         if name == "todo_write" and output.data.get("todos") is not None:

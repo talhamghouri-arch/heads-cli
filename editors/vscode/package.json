@@ -16,6 +16,9 @@
     "onView:heads.chat"
   ],
   "main": "./extension.js",
+  "scripts": {
+    "test": "node --test test/"
+  },
   "contributes": {
     "viewsContainers": {
       "activitybar": [

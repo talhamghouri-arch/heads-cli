@@ -5,8 +5,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from .util import estimate_tokens, truncate_middle
 from .media import IMAGE_TOKEN_ESTIMATE
+from .util import estimate_tokens, truncate_middle
 
 SUMMARY_SYSTEM = """You are the context compactor for Heads CLI, a coding agent.
 Summarize the transcript below so another coding agent can continue the work without the raw history.

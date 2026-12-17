@@ -22,7 +22,7 @@ from typing import Any, BinaryIO, Callable
 from . import __version__
 from .agent import create_agent
 from .commands import discover_commands
-from .config import Config, ConfigError, VALID_MODES
+from .config import VALID_MODES, Config, ConfigError
 from .hooks import run_hooks
 from .media import ImageError, normalize_images
 from .models import collect_models
