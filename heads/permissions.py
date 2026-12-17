@@ -118,6 +118,29 @@ DANGEROUS_PATTERNS: list[tuple[str, str]] = [
     (r"\bwipefs\b", "wipe filesystem signatures"),
 ]
 
+# Shell command separators. Rules are checked against every part so a deny
+# rule still matches the second command in ``cd . && git push``.
+_SHELL_SPLIT_RE = re.compile(r"\s*(?:&&|\|\||[;|\n\r&])\s*")
+_SUBSTITUTION_RE = re.compile(r"`|\$\(")
+
+
+def shell_segments(command: str) -> list[str]:
+    """Split a shell command into its simple parts for rule matching."""
+    normalized = " ".join(str(command or "").replace("\r", "\n").split())
+    return [part.strip() for part in _SHELL_SPLIT_RE.split(normalized) if part.strip()]
+
+
+def is_simple_shell_command(command: str) -> bool:
+    """True for one simple command with no chain, pipeline, redirect, or substitution."""
+    text = str(command or "")
+    if not text.strip():
+        return False
+    if _SHELL_SPLIT_RE.search(text) or _SUBSTITUTION_RE.search(text):
+        return False
+    if "<" in text or ">" in text:
+        return False
+    return True
+
 
 class WorkspacePathError(Exception):
     """Domain error used by tools when a path cannot be used."""
@@ -197,11 +220,14 @@ class Rule:
         if not self.spec:
             return True
         if tool in ("shell", "shell_background"):
-            command = " ".join(str(args.get("command") or "").split())
             spec = " ".join(self.spec.split())
-            if self.prefix:
-                return command == spec or command.startswith(spec + " ")
-            return command == spec
+            for candidate in shell_segments(str(args.get("command") or "")):
+                if self.prefix:
+                    if candidate == spec or candidate.startswith(spec + " "):
+                        return True
+                elif candidate == spec:
+                    return True
+            return False
         if tool in FILE_TOOLS:
             return self._path_matches(args.get("path") or args.get("workdir"), cwd)
         return True
@@ -411,7 +437,19 @@ class PermissionPolicy:
         for rule in self.rule_deny:
             if rule.matches(tool, args, self.cwd):
                 return Decision("deny", f"blocked by permission rule {rule}", key)
-        rule_allowed = any(rule.matches(tool, args, self.cwd) for rule in self.rule_allow)
+        rule_allowed = False
+        for rule in self.rule_allow:
+            if not rule.matches(tool, args, self.cwd):
+                continue
+            # An allow rule is a shortcut for one known command. A chained
+            # command could smuggle a second action past it, so only a simple
+            # command qualifies.
+            if tool in ("shell", "shell_background") and not is_simple_shell_command(
+                str(args.get("command") or "")
+            ):
+                continue
+            rule_allowed = True
+            break
 
         if outside:
             if self.mode in ("readonly", "plan"):
@@ -419,7 +457,7 @@ class PermissionPolicy:
             # A file rule names the path it approves. A shell rule names a
             # command, not a working directory, so it cannot approve an
             # outside workdir on its own.
-            if rule_allowed and tool != "shell":
+            if rule_allowed and tool not in ("shell", "shell_background"):
                 return Decision("allow", "allowed by permission rule", key)
             # An explicit approval is required before touching a location
             # outside the workspace, even in auto mode.

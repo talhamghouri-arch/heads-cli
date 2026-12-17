@@ -17,6 +17,7 @@ from heads.tools import ToolContext, default_registry
 
 SERVER = """
 import json
+import os
 import sys
 
 
@@ -39,15 +40,27 @@ for line in sys.stdin:
             "serverInfo": {"name": "fake", "version": "1"},
         }})
     elif method == "tools/list":
-        send({"jsonrpc": "2.0", "id": request_id, "result": {"tools": [{
-            "name": "echo",
-            "description": "Echo the text back",
-            "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
-        }]}})
+        send({"jsonrpc": "2.0", "id": request_id, "result": {"tools": [
+            {
+                "name": "echo",
+                "description": "Echo the text back",
+                "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
+            },
+            {
+                "name": "env",
+                "description": "Return one environment variable value",
+                "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]},
+            },
+        ]}})
     elif method == "tools/call":
-        arguments = message.get("params", {}).get("arguments", {})
+        params = message.get("params", {})
+        arguments = params.get("arguments", {})
+        if params.get("name") == "env":
+            text = "env:" + str(os.environ.get(str(arguments.get("name", "")), ""))
+        else:
+            text = "echo:" + str(arguments.get("text", ""))
         send({"jsonrpc": "2.0", "id": request_id, "result": {
-            "content": [{"type": "text", "text": "echo:" + str(arguments.get("text", ""))}],
+            "content": [{"type": "text", "text": text}],
         }})
     elif request_id is not None:
         send({"jsonrpc": "2.0", "id": request_id, "result": {}})
@@ -85,6 +98,22 @@ class MCPTests(unittest.TestCase):
         result = registry.run("mcp__fake__echo", {"text": "hi"}, self.ctx)
         self.assertFalse(result.is_error, result.text)
         self.assertIn("echo:hi", result.text)
+
+    def test_secret_env_is_scrubbed_unless_configured(self):
+        with patch.dict(
+            os.environ,
+            {"OPENAI_API_KEY": "sk-test-secret", "HEADS_TEST_PLAIN": "visible"},
+            clear=False,
+        ):
+            self.config.raw["mcp"]["servers"]["fake"]["env"] = {"MCP_ALLOWED_TOKEN": "explicit"}
+            registry = default_registry(self.config)
+            secret = registry.run("mcp__fake__env", {"name": "OPENAI_API_KEY"}, self.ctx)
+            plain = registry.run("mcp__fake__env", {"name": "HEADS_TEST_PLAIN"}, self.ctx)
+            explicit = registry.run("mcp__fake__env", {"name": "MCP_ALLOWED_TOKEN"}, self.ctx)
+        self.assertFalse(secret.is_error, secret.text)
+        self.assertEqual(secret.text, "env:")
+        self.assertEqual(plain.text, "env:visible")
+        self.assertEqual(explicit.text, "env:explicit")
 
     def test_no_servers_means_no_tools(self):
         self.config.raw["mcp"]["servers"] = {}

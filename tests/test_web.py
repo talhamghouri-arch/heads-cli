@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import socket
 import tempfile
 import threading
 import unittest
@@ -14,6 +15,7 @@ from heads.config import Config
 from heads.permissions import PermissionPolicy
 from heads.session import Session
 from heads.tools import ToolContext, default_registry
+from heads.tools import web as web_module
 from heads.tools.web import html_to_text, parse_ddg_results, validate_url, web_tools
 
 
@@ -105,6 +107,12 @@ class WebToolTests(unittest.TestCase):
         self.assertIn("Heads Test Page", result.text)
         self.assertIn("Readable body text.", result.text)
         self.assertNotIn("window.evil", result.text)
+
+    def test_connect_time_check_blocks_rebinding(self):
+        infos = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 80))]
+        with patch.object(web_module.socket, "getaddrinfo", return_value=infos):
+            with self.assertRaises(ValueError):
+                web_module._connect_checked("rebind.test", 80, 5, False)
 
     def test_web_can_be_disabled(self):
         self.config.raw["web"]["enabled"] = False

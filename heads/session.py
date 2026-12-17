@@ -11,7 +11,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from .util import atomic_write_text, iso_now, now_short, read_json, slugify, write_json
+from .util import atomic_write_text, iso_now, now_short, read_json, restrict_file, slugify, write_json
 
 SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 
@@ -171,13 +171,9 @@ class Session:
         ensure_project_dirs(self.cwd)
         self.data["updated_at"] = iso_now()
         write_json(self.file_path, self.data)
-        if os.name != "nt":
-            # Transcripts can contain source code and tool output. On POSIX,
-            # keep them private to the user instead of relying on umask.
-            try:
-                os.chmod(self.file_path, 0o600)
-            except OSError:
-                pass
+        # Transcripts can contain source code and tool output. Keep them
+        # private to the user (mode 0600 on POSIX, a user ACL on Windows).
+        restrict_file(self.file_path)
 
     def append(self, message: dict[str, Any]) -> dict[str, Any]:
         allowed = {"role", "content", "tool_calls", "tool_call_id", "name", "images"}

@@ -105,7 +105,7 @@ If no key is exported, run `/api` inside the REPL. Heads shows a hidden prompt, 
 
 1. Identifies the issuer from the key format: Anthropic (`sk-ant-`), OpenRouter (`sk-or-`), Groq (`gsk_`), Grok (`xai-`), Google (`AIza`), OpenAI project keys, or GLM's dotted format.
 2. Verifies the key with one cheap request to that provider, so a mistyped or revoked key fails right away instead of on your first prompt. A bare `sk-` key is checked against both OpenAI and DashScope.
-3. Saves it to `~/.heads/config.json` under `providers.<name>.api_key` (owner-readable only on POSIX) and switches to that provider.
+3. Saves it to `~/.heads/config.json` under `providers.<name>.api_key` with access limited to the current user (mode 0600 on POSIX, a user ACL on Windows), and switches to that provider.
 
 ```text
 > /api
@@ -197,7 +197,7 @@ Modes are a coarse switch. For finer control, add pattern rules under `permissio
 }
 ```
 
-Deny rules are a hard boundary: they win over `auto` mode, allowlists, and earlier session grants. Allow rules let a call skip the approval prompt (and can explicitly allow an outside path). Protected paths and dangerous-command patterns still apply first.
+Deny rules are a hard boundary: they win over `auto` mode, allowlists, and earlier session grants. Shell rules match the whole command and every command in a chain, so `Bash(git push:*)` still blocks `cd . && git push`. An allow rule skips the approval prompt only when the command is one simple command without `;`, `&&`, `||`, `|`, `&`, redirection, or substitution; chained commands fall back to an approval prompt. File allow rules can explicitly allow an outside path. Protected paths and dangerous-command patterns still apply first.
 
 ## Web access
 
@@ -216,7 +216,7 @@ Deny rules are a hard boundary: they win over `auto` mode, allowlists, and earli
 }
 ```
 
-`allow_local` is off by default so a prompt-injected page cannot make `web_fetch` probe your machine or local network. Page text is treated as untrusted data and stripped of terminal control characters before display.
+`allow_local` is off by default so a prompt-injected page cannot make `web_fetch` probe your machine or local network. The address is checked again when the connection opens, so a hostname cannot pass with a public address and then resolve to a loopback address. Web tools connect directly and ignore proxy environment variables. Page text is treated as untrusted data and stripped of terminal control characters before display.
 
 ## Custom commands, hooks, and MCP
 
@@ -242,7 +242,7 @@ Hooks are shell commands declared under `hooks`. Each entry can be a string or `
 }
 ```
 
-MCP servers are opt-in. Heads starts each configured server over stdio, performs the MCP handshake, and exposes its tools as `mcp__<server>__<tool>`:
+MCP servers are opt-in. Heads starts each configured server over stdio, performs the MCP handshake, and exposes its tools as `mcp__<server>__<tool>`. Servers start with the same secret-looking environment variables removed as shell commands (`shell.env_deny`). Put any credential a server needs in its own `env` block:
 
 ```json
 {
@@ -357,7 +357,6 @@ The main agent reads the reports, checks disputed claims, and performs all edits
 | `/models` | List selectable models from every configured provider, numbered for `/model <n>` |
 | `/api [provider]` | Paste a key; detect the provider, verify, save, and switch |
 | `/undo [count] [--force]` | Restore file checkpoints |
-
 | `/commands`, `/hooks`, `/mcp` | Inspect custom commands, lifecycle hooks, and MCP servers |
 | `/diff`, `/cost`, `/compact`, `/memory` | Inspect changes, usage, context, and project instructions |
 
@@ -380,8 +379,8 @@ This is a coding agent. Shell commands run with your privileges, and `auto` mode
 - Session ids and checkpoint paths validated before use
 - Terminal control characters stripped from model, file, diff, and command output
 - Bounded file, shell, grep, glob, and tool output sizes
-- Web fetches refuse loopback and private addresses unless `web.allow_local` is enabled; page text is untrusted and sanitized
-- Hooks run with a scrubbed environment; MCP servers inherit the parent environment plus any `env` you configure. Both have bounded output and hard timeouts, and MCP processes are opt-in
+- Web fetches refuse loopback and private addresses unless `web.allow_local` is enabled, and the address is checked again when the connection opens; page text is untrusted and sanitized
+- Hooks and MCP servers start with secret-looking environment variables removed (`shell.env_deny`); pass credentials a server needs in its `env` block. Both have bounded output and hard timeouts, and MCP processes are opt-in
 - Keys entered with `/api` are read without echo, kept out of history and transcripts, written owner-readable only, and redacted by `/config`
 - Automatic failover only contacts providers that have a configured credential; disable it with `routing.enabled: false`
 
@@ -394,7 +393,7 @@ python -m unittest discover -s tests -v
 python -m compileall -q heads tests
 ```
 
-CI runs the same two checks on Linux and Windows (`.github/workflows/ci.yml`). The Linux job also covers the symlink path-confinement tests, which skip on Windows when creating symlinks needs elevated privileges.
+CI runs the same two checks on Linux, macOS, and Windows (`.github/workflows/ci.yml`). The Linux job also covers the symlink path-confinement tests, which skip on Windows when creating symlinks needs elevated privileges.
 
 The test suite uses stdlib `unittest` and local fake OpenAI/Anthropic SSE servers. It covers provider streaming and tool-call assembly, the agent loop, approvals, pattern rules and grants, prompted tools, compaction, sessions and undo, path confinement, shell streaming and scrubbing, Unicode/CRLF edits, terminal escape injection, web fetching and SSRF guards, custom commands, hooks, MCP tool calls, the editor bridge (framing, streaming, approvals, cancel, sessions), and end-to-end headless CLI runs.
 

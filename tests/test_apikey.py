@@ -132,6 +132,18 @@ class SaveTests(unittest.TestCase):
         self.assertEqual(data["providers"]["anthropic"]["model"], "claude-sonnet-4-5")
         self.assertEqual(data["providers"]["openai"]["api_key"], "keep-me")
 
+    def test_saved_key_is_private_to_the_user(self):
+        if os.name == "nt":
+            self.skipTest("POSIX mode bits are not used on Windows")
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            home.mkdir()
+            with mock.patch.dict(os.environ, {"HEADS_HOME": str(home)}, clear=True):
+                (Path(tmp) / "work").mkdir()
+                config = Config.load(Path(tmp) / "work")
+                path = save_api_key(config, "anthropic", "secret")
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
 
 if __name__ == "__main__":
     unittest.main()

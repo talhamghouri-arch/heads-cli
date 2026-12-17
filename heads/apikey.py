@@ -9,7 +9,6 @@ never lands in command history.
 
 from __future__ import annotations
 
-import os
 import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import replace
@@ -19,7 +18,7 @@ from typing import Callable
 from .config import Config, ConfigError
 from .providers import build_provider
 from .providers.base import ProviderError
-from .util import ensure_parent, read_json, write_json
+from .util import ensure_parent, read_json, restrict_file, write_json
 
 # Order used when the key format does not identify a service.
 HOSTED_ORDER = ("openai", "anthropic", "grok", "openrouter", "groq", "google", "qwen", "glm")
@@ -131,11 +130,7 @@ def save_api_key(config: Config, name: str, key: str) -> Path:
     entry["api_key"] = key.strip()
     ensure_parent(path)
     write_json(path, data)
-    if os.name != "nt":
-        try:
-            os.chmod(path, 0o600)
-        except OSError:
-            pass
+    restrict_file(path)
     return path
 
 

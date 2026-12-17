@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import tempfile
 import time
 import unicodedata
@@ -84,6 +85,31 @@ def atomic_write_text(path: Path, text: str) -> None:
         except OSError:
             pass
         raise
+
+
+def restrict_file(path: Path) -> None:
+    """Best-effort: limit a sensitive file to the current user.
+
+    POSIX uses mode 0600. Windows removes inherited ACL entries and grants the
+    current user full control with icacls. Failures are ignored because some
+    filesystems do not support permissions.
+    """
+    try:
+        if os.name == "nt":
+            user = os.environ.get("USERNAME")
+            if not user:
+                return
+            subprocess.run(
+                ["icacls", str(path), "/inheritance:r", "/grant:r", f"{user}:F"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+                check=False,
+            )
+        else:
+            os.chmod(path, 0o600)
+    except (OSError, subprocess.SubprocessError):
+        pass
 
 
 def read_text(path: Path) -> str:

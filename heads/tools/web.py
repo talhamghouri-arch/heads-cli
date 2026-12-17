@@ -9,6 +9,7 @@ prompt-injected page cannot turn ``web_fetch`` into an SSRF probe.
 from __future__ import annotations
 
 import gzip
+import http.client
 import ipaddress
 import os
 import re
@@ -208,10 +209,115 @@ def _ssl_context() -> ssl.SSLContext:
     return context
 
 
+def _address_is_local(address: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return False
+    return (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_multicast
+        or ip.is_unspecified
+    )
+
+
+def _connect_checked(host: str, port: int | None, timeout, allow_local: bool) -> socket.socket:
+    """Resolve the host, verify its addresses, and connect to a checked IP.
+
+    The check runs at connect time, so a hostname cannot pass validation with
+    a public address and then resolve to a loopback address when the socket
+    opens (DNS rebinding).
+    """
+    target_port = port or 443
+    try:
+        infos = socket.getaddrinfo(host, target_port, 0, socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise OSError(f"could not resolve host {host}: {exc}") from None
+    if not infos:
+        raise OSError(f"could not resolve host: {host}")
+    if not allow_local:
+        for info in infos:
+            if _address_is_local(str(info[4][0])):
+                raise ValueError(
+                    "refusing to connect to a private or loopback address (set web.allow_local to override)"
+                )
+    last_error: OSError | None = None
+    for family, socktype, proto, _canonname, address in infos:
+        sock = socket.socket(family, socktype, proto)
+        try:
+            if timeout is not None and timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                sock.settimeout(timeout)
+            sock.connect(address)
+            return sock
+        except OSError as exc:
+            sock.close()
+            last_error = exc
+    raise last_error or OSError(f"could not connect to {host}")
+
+
+class _GuardedHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, host, *, allow_local: bool = False, **kwargs):
+        super().__init__(host, **kwargs)
+        self._allow_local = allow_local
+
+    def connect(self) -> None:
+        self.sock = _connect_checked(self.host, self.port, self.timeout, self._allow_local)
+        if self._tunnel_host:
+            self._tunnel()
+
+
+class _GuardedHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, host, *, allow_local: bool = False, **kwargs):
+        super().__init__(host, **kwargs)
+        self._allow_local = allow_local
+
+    def connect(self) -> None:
+        self.sock = _connect_checked(self.host, self.port, self.timeout, self._allow_local)
+        if self._tunnel_host:
+            self._tunnel()
+        server_hostname = self._tunnel_host or self.host
+        self.sock = self._context.wrap_socket(self.sock, server_hostname=server_hostname)
+
+
+class _GuardedHTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, allow_local: bool):
+        super().__init__()
+        self.allow_local = allow_local
+
+    def http_open(self, req):
+        allow = self.allow_local
+        return self.do_open(
+            lambda host, **kwargs: _GuardedHTTPConnection(host, allow_local=allow, **kwargs),
+            req,
+        )
+
+
+class _GuardedHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, allow_local: bool, context: ssl.SSLContext):
+        super().__init__(context=context)
+        self.allow_local = allow_local
+
+    def https_open(self, req):
+        allow = self.allow_local
+        return self.do_open(
+            lambda host, **kwargs: _GuardedHTTPSConnection(host, allow_local=allow, **kwargs),
+            req,
+            context=self._context,
+        )
+
+
 def _opener(allow_local: bool) -> urllib.request.OpenerDirector:
+    context = _ssl_context()
+    # Connect directly to the checked address. Environment proxies are ignored
+    # so a proxy cannot make the request to an address that was never checked.
     return urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
         _SafeRedirectHandler(allow_local),
-        urllib.request.HTTPSHandler(context=_ssl_context()),
+        _GuardedHTTPHandler(allow_local),
+        _GuardedHTTPSHandler(allow_local, context),
     )
 
 

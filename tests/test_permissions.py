@@ -165,6 +165,28 @@ class PermissionTests(unittest.TestCase):
         self.assertEqual(policy.decide("edit", {"path": "README.md"}).action, "ask")
         self.assertEqual(policy.decide("read", {"path": "README.md"}).action, "allow")
 
+    def test_deny_rule_catches_chained_commands(self):
+        policy = PermissionPolicy(self.cwd, "auto", rules={"deny": ["Bash(git push:*)"]})
+        for command in (
+            "git push origin main",
+            "cd . && git push origin main",
+            "echo x; git push",
+            "git status && git push",
+        ):
+            self.assertEqual(policy.decide("shell", {"command": command}).action, "deny", command)
+
+    def test_allow_rule_skips_chained_and_substituted_commands(self):
+        policy = PermissionPolicy(self.cwd, "ask", rules={"allow": ["Bash(pytest:*)"]})
+        self.assertEqual(policy.decide("shell", {"command": "pytest -q"}).action, "allow")
+        for command in (
+            "pytest && rm -rf src",
+            "pytest; rm -rf src",
+            "pytest | tee out.txt",
+            "pytest > out.txt",
+            "pytest $(echo x)",
+        ):
+            self.assertEqual(policy.decide("shell", {"command": command}).action, "ask", command)
+
     def test_deny_rule_wins_over_grant_and_auto(self):
         policy = PermissionPolicy(self.cwd, "auto", rules={"deny": ["Bash(curl:*)"]})
         args = {"command": "curl https://x.test"}

@@ -5,6 +5,10 @@ stdin/stdout. Heads starts each configured server once, performs the
 ``initialize`` handshake, lists its tools, and exposes them to the model as
 ``mcp__<server>__<tool>``. Servers are opt-in: nothing runs unless
 ``mcp.servers`` names a command.
+
+Servers start with secret-looking environment variables removed (the same
+patterns as ``shell.env_deny``). Pass any credential a server needs in its own
+``env`` block.
 """
 
 from __future__ import annotations
@@ -21,6 +25,7 @@ from typing import Any
 
 from . import __version__
 from .config import Config
+from .permissions import env_allowed
 from .tools.base import Tool, ToolOutput
 
 PROTOCOL_VERSION = "2024-11-05"
@@ -61,6 +66,7 @@ class MCPClient:
         env: dict[str, str] | None = None,
         cwd: str | None = None,
         timeout: float = 30.0,
+        env_deny: list[str] | None = None,
     ):
         self.name = name
         self.command = command
@@ -68,6 +74,7 @@ class MCPClient:
         self.extra_env = dict(env or {})
         self.cwd = cwd
         self.timeout = max(1.0, timeout)
+        self.env_deny = list(env_deny or [])
         self.process: subprocess.Popen[str] | None = None
         self._lines: queue.Queue[str] = queue.Queue()
         self._stderr: list[str] = []
@@ -76,7 +83,8 @@ class MCPClient:
         self.tools: list[dict[str, Any]] = []
 
     def start(self) -> None:
-        env = {**os.environ, **self.extra_env}
+        env = {key: value for key, value in os.environ.items() if env_allowed(key, self.env_deny)}
+        env.update(self.extra_env)
         try:
             self.process = subprocess.Popen(
                 [self.command, *self.args],
@@ -274,6 +282,7 @@ class MCPManager:
                 {str(key): str(value) for key, value in env.items()},
                 str(cwd) if cwd else None,
                 float(timeout or self.config.mcp.get("timeout", 30)),
+                env_deny=list(self.config.shell.get("env_deny") or []),
             )
             client.start()
         except Exception as exc:
