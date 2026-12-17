@@ -68,6 +68,14 @@ class NativeAgentTests(AgentTestCase):
         self.assertEqual([m["role"] for m in self.session.messages], ["user", "assistant"])
         self.assertIn("You are Heads", provider.systems[0])
 
+    def test_turn_is_recorded_for_rewind(self):
+        provider = ScriptedProvider(["hello there"])
+        agent = self.make_agent(provider)
+        agent.ask("hi")
+        self.assertEqual(len(self.session.turns), 1)
+        self.assertEqual(self.session.turns[0]["message_index"], 0)
+        self.assertEqual(self.session.turns[0]["checkpoint_index"], 0)
+
     def test_turn_reports_generation_time_and_context(self):
         provider = ScriptedProvider(["hello there"])
         agent = self.make_agent(provider)

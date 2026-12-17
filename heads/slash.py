@@ -27,7 +27,7 @@ from .util import format_count
 SLASH_COMMANDS = [
     "/help", "/exit", "/quit", "/clear", "/new", "/resume", "/sessions",
     "/model", "/models", "/provider", "/routing", "/api", "/mode", "/plan", "/yolo", "/readonly",
-    "/permissions", "/compact", "/cost", "/tokens", "/context", "/undo", "/diff", "/init",
+    "/permissions", "/compact", "/cost", "/tokens", "/context", "/undo", "/rewind", "/diff", "/init",
     "/memory", "/tools", "/config", "/export", "/transcript", "/commands", "/hooks", "/mcp",
     "/image", "/images", "/clear-images",
 ]
@@ -56,6 +56,7 @@ SLASH_DESCRIPTIONS = {
     "/tokens": "alias for /cost",
     "/context": "context window usage",
     "/undo": "restore file checkpoints",
+    "/rewind": "restore conversation and files to an earlier turn",
     "/diff": "show workspace changes",
     "/init": "write a project HEADS.md",
     "/memory": "show loaded instruction files",
@@ -97,6 +98,7 @@ HELP_TEXT = """# Heads commands
 - `/yolo` switch to auto mode for this session
 - `/permissions [reset]` show or clear session approvals
 - `/undo [n] [--force]` restore file checkpoints
+- `/rewind [n] [--force]` restore files and conversation to the start of an earlier turn
 - `/diff` show git status and diff
 - `/init` have the model write a project `HEADS.md`
 - `/memory [show]` list or print loaded instruction files
@@ -145,6 +147,7 @@ class SlashCommands:
             self.session.messages.clear()
             self.session.data["title"] = ""
             self.session.data["todos"] = []
+            self.session.data["turns"] = []
             self.session.save()
             self._context_tokens = 0
             self._pending_images = []
@@ -246,6 +249,9 @@ class SlashCommands:
             return False
         if command == "undo":
             self._undo(rest)
+            return False
+        if command == "rewind":
+            self._rewind(rest)
             return False
         if command == "diff":
             self._diff()
@@ -611,6 +617,38 @@ class SlashCommands:
                 self.ui.notice(f"skipped {row['path']}: {row['reason']}", "warning")
             else:
                 self.ui.write_line(f"  {row['action']} {sanitize(row['path'])}")
+
+    def _rewind(self, rest: str) -> None:
+        parts = rest.split()
+        force = False
+        count = 1
+        for part in parts:
+            if part.lower() == "--force":
+                force = True
+            elif part.isdigit() and int(part) >= 1:
+                count = int(part)
+            else:
+                self.ui.notice("usage: /rewind [turns] [--force]", "error")
+                return
+        result = self.session.rewind(
+            count=count,
+            force=force,
+            allowed_roots=self.config.permissions.get("extra_paths") or [],
+        )
+        if not result.get("ok"):
+            self.ui.notice(f"Rewind stopped: {result.get('reason') or 'nothing changed'}", "error")
+            return
+        for row in result.get("files") or []:
+            if row.get("action") == "skipped":
+                self.ui.notice(f"skipped {row.get('path')}: {row.get('reason')}", "warning")
+            else:
+                self.ui.write_line(f"  {row.get('action', '?'):<9} {sanitize(row.get('path') or '?')}")
+        self._pending_images = []
+        self._context_tokens = self._estimate_context()
+        self.ui.notice(
+            f"Rewound {result['turns']} turn(s): removed {result['messages_removed']} message(s) "
+            f"and restored {len(result.get('files') or [])} file checkpoint(s)."
+        )
 
     def _diff(self) -> None:
         try:

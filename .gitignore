@@ -18,6 +18,3 @@ venv/
 .heads/checkpoints/
 .heads/exports/
 .heads/history.json
-
-# Editor extension build output
-*.vsix

@@ -31,12 +31,19 @@ def _parser() -> argparse.ArgumentParser:
             "  heads -p \"write a test\" --yolo  headless with tool approvals disabled\n"
             "  heads --provider ollama --model qwen2.5-coder:7b\n"
             "  heads --resume 20261207-120000-a1b2\n"
-            "  heads --ide                    editor bridge (JSON-RPC over stdio)\n"
+            "  heads --doctor                 check the local setup\n"
+            "  heads --stream-json -p \"...\"  headless JSON events (one per line)\n"
         ),
     )
     parser.add_argument("prompt", nargs="*", help="initial prompt; with -p, the headless prompt")
     parser.add_argument("-p", "--print", dest="print_mode", action="store_true", help="run one prompt without the REPL")
-    parser.add_argument("--json", action="store_true", help="headless JSON output (implies -p)")
+    output_group = parser.add_mutually_exclusive_group()
+    output_group.add_argument("--json", action="store_true", help="headless JSON output (implies -p)")
+    output_group.add_argument(
+        "--stream-json",
+        action="store_true",
+        help="headless newline-delimited JSON events (implies -p)",
+    )
     parser.add_argument("--cwd", help="workspace directory (default: current directory)")
     parser.add_argument("--config", help="extra config file layered on top of user/project config")
     parser.add_argument(
@@ -66,8 +73,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--list-models", action="store_true", help="list models from the configured endpoint and exit")
     parser.add_argument("--print-config", action="store_true", help="print effective config (secrets redacted) and exit")
-    parser.add_argument("--ide", action="store_true", help="run the editor bridge (JSON-RPC 2.0 over stdio)")
-    parser.add_argument("--ide-session", metavar="SESSION_ID", help="session to load when --ide starts")
+    parser.add_argument("--doctor", action="store_true", help="check the local setup and exit")
     parser.add_argument("--max-turns", type=int, help="maximum model/tool steps per prompt")
     parser.add_argument("--quiet", action="store_true", help="suppress tool progress in headless mode")
     parser.add_argument("--no-color", action="store_true", help="disable ANSI color")
@@ -134,8 +140,14 @@ def _headless(
     images: list[dict] | None = None,
 ) -> int:
     session = _select_session(config, args, provider)
+    stream_json = bool(getattr(args, "stream_json", False))
     quiet = bool(args.json)
-    ui = PlainUI(quiet=quiet, show_tools=not args.quiet)
+    if stream_json:
+        from .ui.plain import JsonStreamUI
+
+        ui = JsonStreamUI()
+    else:
+        ui = PlainUI(quiet=quiet, show_tools=not args.quiet)
     provider.set_notifier(ui.notice)
     for outcome in run_hooks(config, "session_start"):
         if outcome.output:
@@ -148,7 +160,7 @@ def _headless(
     except KeyboardInterrupt:
         agent.ui.interrupted()
         return 130
-    if args.json:
+    if args.json or stream_json:
         payload = {
             "text": result.text,
             "session_id": session.id,
@@ -164,6 +176,8 @@ def _headless(
             "interrupted": result.interrupted,
             "error": result.error,
         }
+        if stream_json:
+            payload = {"type": "result", **payload}
         sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
         sys.stdout.flush()
     if result.interrupted:
@@ -176,7 +190,7 @@ def _headless(
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
-    if args.json:
+    if args.json or args.stream_json:
         args.print_mode = True
     cwd = Path(args.cwd).expanduser().resolve() if args.cwd else Path.cwd().resolve()
     if not cwd.exists() or not cwd.is_dir():
@@ -201,6 +215,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ConfigError as exc:
         print(f"heads: {exc}", file=sys.stderr)
         return 2
+
+    if args.doctor:
+        from .doctor import format_checks, run_doctor
+
+        report = run_doctor(config, provider)
+        if args.json or args.stream_json:
+            print(json.dumps(report, indent=2, ensure_ascii=False))
+        else:
+            for line in format_checks(report["checks"]):
+                print(line)
+        return 0 if report["ok"] else 1
 
     if args.print_config:
         if isinstance(provider, RoutingProvider):
@@ -246,31 +271,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         for model in models:
             print(model)
         return 0
-
-    if args.ide:
-        from .ide import IDEServer
-
-        try:
-            session = None
-            requested = args.ide_session or args.resume
-            if requested:
-                session = Session.load(config.cwd, requested)
-            elif args.continue_session:
-                session = Session.latest(config.cwd)
-            explicit = bool(args.provider or args.model or args.base_url or args.tool_protocol)
-            server = IDEServer(
-                config,
-                mode=config.mode,
-                session=session,
-                provider=provider if (session is None or explicit) else None,
-            )
-        except SessionError as exc:
-            print(f"heads: {exc}", file=sys.stderr)
-            return 2
-        except ConfigError as exc:
-            print(f"heads: {exc}", file=sys.stderr)
-            return 2
-        return server.serve()
 
     prompt = " ".join(args.prompt).strip()
     if args.print_mode and not prompt:

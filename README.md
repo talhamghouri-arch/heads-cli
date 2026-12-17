@@ -55,11 +55,22 @@ heads -p "run the tests and fix the first failure" --yolo
 
 # Machine-readable headless result
 heads --json -p "summarize the architecture"
+
+# Streamed JSON events for scripts and CI (one JSON object per line)
+heads --stream-json -p "run the tests and summarize failures" --yolo
 ```
 
 Configuration is layered from built-in defaults, `~/.heads/config.json`, the nearest `.heads/config.json`, an explicit `--config` file, `HEADS_*` environment variables, and CLI flags. Create a starter project config with `/config init` inside the REPL or copy [`config.example.json`](config.example.json).
 
 Interactive sessions open with the Heads infinity mark rendered in block characters. Set `ui.logo` to `false` for the compact text banner, or run in a terminal too narrow for the mark and Heads falls back automatically.
+
+## Check the setup
+
+Run `heads --doctor` to check the local setup without starting a model turn. It reports the Python version, workspace, state directory, loaded config files, provider and credential status (never the key), permission mode, hooks, MCP server count, tools, git, and terminal. It exits with code 1 when a required check fails. Add `--json` for machine-readable output.
+
+## Headless automation
+
+`heads -p "..."` prints the final answer. `--json` prints one result object with usage, tool counts, duration, and errors. `--stream-json` prints newline-delimited JSON events (`request_start`, `text_delta`, `request_end`, `tool_begin`, `tool_delta`, `tool_result`, `notice`, `usage`, and a final `result`) for scripts and CI. Approvals stay disabled unless you choose `--yolo`, `--mode edits`, or `--mode auto`.
 
 ## What it can do
 
@@ -74,7 +85,7 @@ Interactive sessions open with the Heads infinity mark rendered in block charact
 - **Look things up.** `web_fetch` turns a URL into readable text and `web_search` finds pages through DuckDuckGo, so the model can check current docs instead of guessing. Private and loopback addresses are refused by default.
 - **Extend it.** Markdown slash commands, lifecycle hooks, and MCP servers let you add prompts, automation, and external tools without changing Heads.
 - **Show real work.** File writes and edits display the actual computed diff before it is applied; shell output and subagent progress are streamed live. No canned activity feed.
-- **Persist sessions.** Transcripts, token usage, approvals, and file checkpoints live under `.heads/`. `/undo` restores exact bytes, and refuses to overwrite files that changed after the checkpoint unless forced.
+- **Persist sessions and rewind.** Transcripts, token usage, approvals, and file checkpoints live under `.heads/`. `/undo` restores exact bytes. `/rewind [n] [--force]` restores both workspace files and the conversation to the start of an earlier turn. Both refuse to overwrite files that changed after the checkpoint unless forced.
 - **Stay inside context.** Old turns are summarized automatically as the context window fills, with recent turns and user intent preserved.
 
 ## Providers
@@ -258,34 +269,6 @@ MCP servers are opt-in. Heads starts each configured server over stdio, performs
 Use `/commands`, `/hooks`, and `/mcp` to inspect what is loaded. MCP tools require approval in `ask`/`edits` mode, are auto-approved in `auto`, and are denied in `plan`/`readonly`.
 
 
-## Editor integration
-
-`heads --ide` runs a JSON-RPC 2.0 bridge over stdin/stdout for editors. The
-shipped client is a VS Code extension in [`editors/vscode`](editors/vscode); the
-protocol is documented in [`editors/README.md`](editors/README.md) and is
-suitable for other editors.
-
-```bash
-cd editors/vscode
-npx --yes @vscode/vsce package --allow-missing-repository
-code --install-extension heads-vscode-1.0.0.vsix
-```
-
-Open the Heads panel in the activity bar. The extension starts the bridge in the
-workspace, streams model text and real tool output, shows the exact diff or
-command before an approval, and attaches the active file, selection, and
-diagnostics as labeled untrusted context. Model and permission-mode pickers,
-session resume, and stop are available from the panel and the Command Palette.
-The Image button, clipboard paste, and drag-and-drop attach screenshots to the
-next message; thumbnails are previewed before sending.
-
-The bridge keeps stdout protocol-only, sanitizes all text, caps tool arguments,
-and treats editor context as data rather than instructions. Cancelling a turn
-interrupts streaming, resolves pending approvals as denied, and kills a running
-shell process tree. Pass `--ide-session ID` or combine `--ide` with `--resume`
-to open a saved transcript. Only one turn runs per process; a second prompt is
-rejected until the first finishes.
-
 ## Interactive UI
 
 Model text is streamed token by token as the provider sends it; partial lines redraw in place instead of appearing in one block when the response finishes. Each turn ends with a compact usage line such as `1 tool - 6.4k tokens - 2.8s - 42 tok/s`. The rate is completion tokens divided by time spent inside provider streams, so tool execution does not distort it.
@@ -315,8 +298,7 @@ heads -p --image before.png --image after.png "what changed?"
 
 In the interactive UI, type `/image PATH` or drag an image file onto the
 terminal; the next prompt sends it. `/images` lists what is queued and
-`/clear-images` removes it. In the VS Code panel, use the Image button, paste
-from the clipboard, or drop a file onto the chat.
+`/clear-images` removes it.
 
 Attachments are stored with the user message in the session transcript as
 base64 with a media type, converted to each provider's native image block at
@@ -348,15 +330,16 @@ The main agent reads the reports, checks disputed claims, and performs all edits
 | `heads -p "..."` | Headless: print the final answer |
 | `--image PATH` | Attach an image (repeatable) to the prompt |
 | `heads --json -p "..."` | Headless JSON with usage, tool counts, and errors |
+| `heads --stream-json -p "..."` | Headless newline-delimited JSON events |
+| `heads --doctor` | Check Python, config, credentials, tools, and git (`--json` for JSON) |
 | `--resume ID`, `-c` | Resume a saved or the most recent session |
 | `--list-models` | List models exposed by the configured endpoint |
 | `--print-config` | Print effective config with secrets redacted |
-| `--ide` | Editor bridge: JSON-RPC 2.0 over stdin/stdout |
 | `/help`, `/mode`, `/model`, `/provider`, `/routing` | REPL help, model/provider switching, failover status |
 | `/context` | Context window usage; also `Ctrl+G` or click the meter |
 | `/models` | List selectable models from every configured provider, numbered for `/model <n>` |
 | `/api [provider]` | Paste a key; detect the provider, verify, save, and switch |
-| `/undo [count] [--force]` | Restore file checkpoints |
+| `/undo [count] [--force]`, `/rewind [n] [--force]` | Restore file checkpoints, or files and conversation to an earlier turn |
 | `/commands`, `/hooks`, `/mcp` | Inspect custom commands, lifecycle hooks, and MCP servers |
 | `/diff`, `/cost`, `/compact`, `/memory` | Inspect changes, usage, context, and project instructions |
 
@@ -394,12 +377,11 @@ python -m ruff check heads tests
 python -m compileall -q heads tests
 python -m coverage run -m unittest discover -s tests -v
 python -m coverage report
-node --test editors/vscode/test/
 ```
 
-CI runs lint, compile, and the test suite with a 65% coverage gate on Linux, macOS, and Windows (`.github/workflows/ci.yml`). A separate job syntax-checks the VS Code extension and runs its Node tests. The Linux job also covers the symlink path-confinement tests, which skip on Windows when creating symlinks needs elevated privileges.
+CI runs lint, compile, and the test suite with a 65% coverage gate on Linux, macOS, and Windows (`.github/workflows/ci.yml`). The Linux job also covers the symlink path-confinement tests, which skip on Windows when creating symlinks needs elevated privileges.
 
-The test suite uses stdlib `unittest` and local fake OpenAI/Anthropic SSE servers. It covers provider streaming and tool-call assembly, the agent loop, approvals, pattern rules and grants, prompted tools, compaction, sessions and undo, path confinement, shell streaming and scrubbing, Unicode/CRLF edits, terminal escape injection, web fetching and SSRF guards, custom commands, hooks, MCP tool calls, the editor bridge (framing, streaming, approvals, cancel, sessions), and end-to-end headless CLI runs.
+The test suite uses stdlib `unittest` and local fake OpenAI/Anthropic SSE servers. It covers provider streaming and tool-call assembly, the agent loop, approvals, pattern rules and grants, prompted tools, compaction, sessions and undo, path confinement, shell streaming and scrubbing, Unicode/CRLF edits, terminal escape injection, web fetching and SSRF guards, custom commands, hooks, MCP tool calls, turn rewind, the doctor checks, streamed JSON events, and end-to-end headless CLI runs.
 
 ## Layout
 
@@ -407,21 +389,18 @@ The test suite uses stdlib `unittest` and local fake OpenAI/Anthropic SSE server
 heads/
   agent.py        model/tool loop, approvals, compaction, subagents
   apikey.py       /api key detection, verification, persistence
-  cli.py          argparse and headless mode
+  cli.py          argparse, headless modes, doctor entry
   commands.py     custom Markdown slash commands
   config.py       layered configuration and provider resolution
+  doctor.py       local setup checks
   hooks.py        lifecycle shell hooks
-  ide.py          JSON-RPC bridge for editor integrations
   mcp.py          stdio MCP client and tool bridge
   permissions.py  modes, pattern rules, path jail, dangerous-command rules
   prompt.py       system prompt, environment, project memory
-  session.py      persistence, checkpoints, undo
+  session.py      persistence, checkpoints, undo, rewind
   providers/      OpenAI-compatible, Anthropic, and failover routing
   tools/          file, shell, web, plan, and subagent tools
   ui/             terminal rendering, logo/mark, line editor, headless UI
-editors/
-  README.md       editor protocol reference
-  vscode/         VS Code extension (plain JavaScript, no build step)
 tests/            stdlib unittest suite and fake servers
 ```
 

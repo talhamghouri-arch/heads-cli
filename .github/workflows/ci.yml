@@ -28,16 +28,3 @@ jobs:
         run: |
           python -m coverage run -m unittest discover -s tests -v
           python -m coverage report
-
-  extension:
-    name: VS Code extension
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-      - name: Syntax check
-        run: node --check editors/vscode/extension.js
-      - name: Extension tests
-        run: node --test editors/vscode/test/

@@ -75,6 +75,79 @@ class SessionTests(unittest.TestCase):
         # before the tool ran, not with the tool's output.
         self.assertEqual(target.read_text(encoding="utf-8"), "one")
 
+    def test_rewind_restores_files_and_messages_to_turn_start(self):
+        first = self.cwd / "a.txt"
+        first.write_text("original", encoding="utf-8")
+        self.session.begin_turn()
+        self.session.append({"role": "user", "content": "turn one"})
+        checkpoint = self.session.begin_checkpoint(first, "write")
+        first.write_text("changed by turn one", encoding="utf-8")
+        self.session.finish_checkpoint(checkpoint, first)
+        self.session.append({"role": "assistant", "content": "done one"})
+
+        second = self.cwd / "b.txt"
+        self.session.begin_turn()
+        self.session.append({"role": "user", "content": "turn two"})
+        checkpoint = self.session.begin_checkpoint(second, "write")
+        second.write_text("new file", encoding="utf-8")
+        self.session.finish_checkpoint(checkpoint, second)
+        self.session.append({"role": "assistant", "content": "done two"})
+        self.assertEqual(len(self.session.messages), 4)
+
+        result = self.session.rewind(1)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["turns"], 1)
+        self.assertEqual(result["messages_removed"], 2)
+        self.assertEqual(len(self.session.messages), 2)
+        self.assertEqual(self.session.messages[0]["content"], "turn one")
+        self.assertFalse(second.exists())
+        self.assertEqual(first.read_text(encoding="utf-8"), "changed by turn one")
+        self.assertEqual(len(self.session.turns), 1)
+
+        result = self.session.rewind(1)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(first.read_text(encoding="utf-8"), "original")
+        self.assertEqual(self.session.messages, [])
+        self.assertEqual(self.session.turns, [])
+
+        loaded = Session.load(self.cwd, self.session.id)
+        self.assertEqual(loaded.messages, [])
+        self.assertEqual(loaded.turns, [])
+
+    def test_rewind_refuses_changed_file_without_force(self):
+        target = self.cwd / "a.txt"
+        target.write_text("before", encoding="utf-8")
+        self.session.begin_turn()
+        self.session.append({"role": "user", "content": "edit"})
+        checkpoint = self.session.begin_checkpoint(target, "edit")
+        target.write_text("after", encoding="utf-8")
+        self.session.finish_checkpoint(checkpoint, target)
+        target.write_text("manual", encoding="utf-8")
+
+        result = self.session.rewind(1)
+        self.assertFalse(result["ok"])
+        self.assertIn("changed after this checkpoint", result["reason"])
+        self.assertEqual(target.read_text(encoding="utf-8"), "manual")
+        self.assertEqual(len(self.session.messages), 1)
+        self.assertEqual(len(self.session.checkpoints), 1)
+
+        result = self.session.rewind(1, force=True)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(target.read_text(encoding="utf-8"), "before")
+        self.assertEqual(self.session.messages, [])
+
+    def test_rewind_without_turns_reports_reason(self):
+        result = self.session.rewind()
+        self.assertFalse(result["ok"])
+        self.assertIn("no recorded turns", result["reason"])
+
+    def test_rewind_rejects_mismatched_turn_history(self):
+        self.session.begin_turn()
+        self.session.turns[-1]["message_index"] = 99
+        result = self.session.rewind(1)
+        self.assertFalse(result["ok"])
+        self.assertIn("does not match", result["reason"])
+
     def test_export(self):
         self.session.append({"role": "user", "content": "do work"})
         self.session.append(

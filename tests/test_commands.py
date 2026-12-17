@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from heads.commands import discover_commands, expand_command
 from heads.config import Config
+from heads.session import Session
 from heads.slash import SlashCommands
 
 
@@ -73,7 +74,54 @@ class _FakeSlashApp(SlashCommands):
         )
 
 
+class _RewindSlashApp(SlashCommands):
+    def __init__(self, config, session):
+        self.config = config
+        self.session = session
+        self.lines: list[str] = []
+        self.notices: list[tuple[str, str]] = []
+        self._pending_images = []
+        self._context_tokens = 1
+        self.ui = SimpleNamespace(
+            write_line=self.lines.append,
+            print_dim=self.lines.append,
+            show_markdown=self.lines.append,
+            notice=lambda text, level="info": self.notices.append((text, level)),
+        )
+
+    def _estimate_context(self):
+        return 0
+
+
 class BuiltinSlashTests(unittest.TestCase):
+    def test_rewind_restores_last_turn_and_clears_pending_images(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp) / "repo"
+            home = Path(tmp) / "home"
+            cwd.mkdir()
+            home.mkdir()
+            with patch.dict(os.environ, {"HEADS_HOME": str(home)}):
+                config = Config.load(cwd)
+                session = Session.create(cwd, "fake", "model")
+                target = cwd / "note.txt"
+                session.begin_turn()
+                session.append({"role": "user", "content": "make note"})
+                checkpoint = session.begin_checkpoint(target, "write")
+                target.write_text("hello", encoding="utf-8")
+                session.finish_checkpoint(checkpoint, target)
+                session.append({"role": "assistant", "content": "made"})
+                app = _RewindSlashApp(config, session)
+                app._pending_images = [{"name": "shot.png"}]
+
+                app._slash("/rewind")
+                self.assertEqual(app._pending_images, [])
+                self.assertEqual(session.messages, [])
+                self.assertFalse(target.exists())
+                self.assertTrue(any("Rewound 1 turn" in text for text, _ in app.notices))
+
+                app._slash("/rewind nope")
+                self.assertTrue(any("usage: /rewind" in text for text, _ in app.notices))
+
     def test_memory_lists_and_shows_project_instructions(self):
         with tempfile.TemporaryDirectory() as tmp:
             cwd = Path(tmp) / "repo"

@@ -64,6 +64,7 @@ class Session:
             "messages": [],
             "usage": {"input_tokens": 0, "output_tokens": 0, "requests": 0},
             "checkpoints": [],
+            "turns": [],
             "grants": [],
         }
         session = cls(cwd, data)
@@ -95,6 +96,10 @@ class Session:
         if not isinstance(checkpoints, list):
             raise SessionError(f"session checkpoints are corrupt: {path}")
         data["checkpoints"] = [item for item in checkpoints if isinstance(item, dict)]
+        turns = data.get("turns", [])
+        if not isinstance(turns, list):
+            raise SessionError(f"session turns are corrupt: {path}")
+        data["turns"] = [item for item in turns if isinstance(item, dict)]
         grants = data.get("grants", [])
         if not isinstance(grants, list):
             raise SessionError(f"session grants are corrupt: {path}")
@@ -157,6 +162,10 @@ class Session:
         return self.data["checkpoints"]
 
     @property
+    def turns(self) -> list[dict[str, Any]]:
+        return self.data.setdefault("turns", [])
+
+    @property
     def usage(self) -> dict[str, int]:
         return self.data["usage"]
 
@@ -214,6 +223,110 @@ class Session:
     def clear_grants(self) -> None:
         self.data["grants"] = []
         self.save()
+
+    # ---- turns and rewind -----------------------------------------------------
+
+    def begin_turn(self) -> dict[str, Any]:
+        """Mark the start of a user turn so /rewind can return to it."""
+        record = {
+            "index": len(self.turns) + 1,
+            "message_index": len(self.messages),
+            "checkpoint_index": len(self.checkpoints),
+            "created_at": iso_now(),
+        }
+        self.turns.append(record)
+        self.save()
+        return record
+
+    def _changed_since_checkpoint(self, checkpoint: dict[str, Any], roots: list[Path]) -> str:
+        """Return a blocker message when manual edits make this checkpoint unsafe to rewind."""
+        raw_path = checkpoint.get("path")
+        if not raw_path:
+            return ""
+        try:
+            path = Path(str(raw_path))
+            if not path.is_absolute():
+                path = self.cwd / path
+            resolved = path.resolve()
+        except (OSError, RuntimeError, ValueError):
+            return ""
+        if not any(_within(resolved, root) for root in roots):
+            return ""
+        relative_parts: tuple[str, ...] = ()
+        for root in roots:
+            try:
+                relative_parts = resolved.relative_to(root).parts
+                break
+            except ValueError:
+                continue
+        if any(part.lower() in (".git", ".heads") for part in relative_parts):
+            return ""
+        expected = checkpoint.get("after_sha256")
+        if not expected or not resolved.exists() or not resolved.is_file():
+            return ""
+        if _hash_bytes(resolved.read_bytes()) != expected:
+            display = str(checkpoint.get("display") or resolved)
+            return f"{display} changed after this checkpoint (use --force to overwrite)"
+        return ""
+
+    def rewind(
+        self,
+        count: int = 1,
+        force: bool = False,
+        allowed_roots: list[str | Path] | None = None,
+    ) -> dict[str, Any]:
+        """Restore files and remove messages back to the start of an earlier turn."""
+        result: dict[str, Any] = {"ok": False, "turns": 0, "messages_removed": 0, "files": [], "reason": ""}
+        if count < 1:
+            result["reason"] = "count must be at least 1"
+            return result
+        if not self.turns:
+            result["reason"] = "no recorded turns (turn history resets after /compact or /clear)"
+            return result
+        if count > len(self.turns):
+            result["reason"] = f"only {len(self.turns)} recorded turn(s)"
+            return result
+        position = len(self.turns) - count
+        target = self.turns[position]
+        try:
+            message_index = int(target.get("message_index"))
+            checkpoint_index = int(target.get("checkpoint_index"))
+        except (TypeError, ValueError):
+            result["reason"] = "turn history is corrupt"
+            return result
+        if not 0 <= message_index <= len(self.messages) or not 0 <= checkpoint_index <= len(self.checkpoints):
+            result["reason"] = "turn history does not match this session"
+            return result
+        roots = [self.cwd.resolve()]
+        for root in allowed_roots or []:
+            try:
+                roots.append(Path(root).expanduser().resolve())
+            except OSError:
+                continue
+        pending = self.checkpoints[checkpoint_index:]
+        if pending and not force:
+            for checkpoint in reversed(pending):
+                blocker = self._changed_since_checkpoint(checkpoint, roots)
+                if blocker:
+                    result["reason"] = blocker
+                    return result
+        if pending:
+            results = self.undo(count=len(pending), force=force, allowed_roots=allowed_roots)
+            result["files"] = results
+            if len(self.checkpoints) != checkpoint_index:
+                skipped = next(
+                    (row.get("reason") or "file skipped" for row in results if row.get("action") == "skipped"),
+                    "could not restore all files",
+                )
+                result["reason"] = skipped
+                return result
+        result["messages_removed"] = len(self.messages) - message_index
+        del self.messages[message_index:]
+        del self.turns[position:]
+        result["ok"] = True
+        result["turns"] = count
+        self.save()
+        return result
 
     # ---- checkpoints ----------------------------------------------------------
 

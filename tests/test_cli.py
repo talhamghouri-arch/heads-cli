@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from heads.cli import main
-from tests.helpers import FakeOpenAIServer, text_chunks
+from tests.helpers import FakeOpenAIServer, text_chunks, tool_chunks
 
 
 class CliTests(unittest.TestCase):
@@ -67,6 +67,32 @@ class CliTests(unittest.TestCase):
         self.assertEqual(payload["text"], "json answer")
         self.assertEqual(payload["requests"], 1)
         self.assertFalse(payload["error"])
+
+    def test_headless_stream_json(self):
+        with FakeOpenAIServer([text_chunks("stream answer")]) as server:
+            code, out, err = self.run_cli([*self.base_args(server), "--stream-json", "-p", "hello", "--yolo"])
+        self.assertEqual(code, 0, err)
+        events = [json.loads(line) for line in out.splitlines() if line.strip()]
+        types = [event["type"] for event in events]
+        self.assertIn("text_delta", types)
+        self.assertIn("request_start", types)
+        self.assertEqual(events[-1]["type"], "result")
+        self.assertEqual(events[-1]["text"], "stream answer")
+        self.assertEqual(events[-1]["requests"], 1)
+
+    def test_headless_stream_json_emits_tool_events(self):
+        (self.cwd / "note.txt").write_text("data", encoding="utf-8")
+        script = [tool_chunks("read", {"path": "note.txt"}), text_chunks("read it")]
+        with FakeOpenAIServer(script) as server:
+            code, out, err = self.run_cli([*self.base_args(server), "--stream-json", "-p", "read note", "--yolo"])
+        self.assertEqual(code, 0, err)
+        events = [json.loads(line) for line in out.splitlines() if line.strip()]
+        types = [event["type"] for event in events]
+        self.assertIn("tool_begin", types)
+        self.assertIn("tool_result", types)
+        result = events[-1]
+        self.assertEqual(result["type"], "result")
+        self.assertEqual(result["tool_calls"], 1)
 
     def test_missing_prompt_is_usage_error(self):
         with FakeOpenAIServer([]) as server:

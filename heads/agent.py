@@ -161,6 +161,8 @@ class Agent:
         self._repeat_signature = None
         self._repeat_count = 0
         self.repair_history()
+        if not self.subagent and hasattr(self.session, "begin_turn"):
+            self.session.begin_turn()
         if user_text.strip() or images:
             message: dict[str, Any] = {"role": "user", "content": user_text}
             if images:
@@ -356,6 +358,9 @@ class Agent:
             self.ui.notice("Nothing old enough to compact.", "info")
             return None
         self.session.messages[:] = packed["messages"]
+        if hasattr(self.session, "turns"):
+            # Message indexes changed, so older turn markers no longer apply.
+            self.session.data["turns"] = []
         usage = packed.get("usage")
         if isinstance(usage, Usage):
             self.session.add_usage(usage.input_tokens, usage.output_tokens, 1)

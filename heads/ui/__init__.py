@@ -1,7 +1,7 @@
 """UI implementations."""
 
 from .base import UI, CollectingUI, NullUI
-from .plain import PlainUI
+from .plain import JsonStreamUI, PlainUI
 from .terminal import TerminalUI
 
-__all__ = ["CollectingUI", "NullUI", "PlainUI", "TerminalUI", "UI"]
+__all__ = ["CollectingUI", "JsonStreamUI", "NullUI", "PlainUI", "TerminalUI", "UI"]
