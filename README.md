@@ -297,12 +297,13 @@ Deny rules are a hard boundary: they win over `auto` mode, allowlists, and earli
     "search": true,
     "timeout": 20,
     "max_bytes": 2000000,
-    "allow_local": false
+    "allow_local": false,
+    "allow_domains": []
   }
 }
 ```
 
-`allow_local` is off by default so a prompt-injected page cannot make `web_fetch` probe your machine or local network. The address is checked again when the connection opens, so a hostname cannot pass with a public address and then resolve to a loopback address. Web tools connect directly and ignore proxy environment variables. Page text is treated as untrusted data and stripped of terminal control characters before display.
+Set `web.allow_domains` to a list such as `["python.org", "github.com"]` to restrict what `web_fetch` may contact; each entry also matches its subdomains, and an empty list allows any public host. `allow_local` is off by default so a prompt-injected page cannot make `web_fetch` probe your machine or local network. The address is checked again when the connection opens, so a hostname cannot pass with a public address and then resolve to a loopback address. Web tools connect directly and ignore proxy environment variables. Page text is treated as untrusted data and stripped of terminal control characters before display.
 
 ## Custom commands, skills, hooks, and MCP
 
@@ -461,7 +462,7 @@ This is a coding agent. Shell commands run with your privileges, and `auto` mode
 - Session ids and checkpoint paths validated before use
 - Terminal control characters stripped from model, file, diff, and command output
 - Bounded file, shell, grep, glob, and tool output sizes
-- Web fetches refuse loopback and private addresses unless `web.allow_local` is enabled, and the address is checked again when the connection opens; page text is untrusted and sanitized
+- Web fetches refuse loopback and private addresses unless `web.allow_local` is enabled, and the address is checked again when the connection opens; `web.allow_domains` can restrict egress to a host list; page text is untrusted and sanitized
 - Hooks and MCP servers start with secret-looking environment variables removed (`shell.env_deny`); pass credentials a server needs in its `env` block. Both have bounded output and hard timeouts, and MCP processes are opt-in and start on the first turn, not at startup. Automatic git helper calls use the same scrub
 - Keys entered with `/api` are read without echo, kept out of history and transcripts, redacted by `/config`, and stored in the OS credential store when available (Windows DPAPI, macOS Keychain, Linux Secret Service) or in an owner-readable config file as fallback
 - Shell sandboxing is opt-in and covers `shell` and `shell_background`: `shell.sandbox` can confine commands with `bwrap`, `sandbox-exec`, or `docker`; without it, guardrails and approvals are the only shell protections. `bwrap` and `sandbox-exec` restrict writes and network, not reads; `shell.sandbox_hide_home` hides home directories under `bwrap`. Hooks, MCP servers, and `diagnostics` are trusted local programs and are not OS-sandboxed; they have scrubbed environments, bounded output, and timeouts, and untrusted project config cannot add hooks or MCP servers

@@ -119,6 +119,26 @@ def run_doctor(config: Config, provider, live: bool = False) -> dict[str, Any]:
     else:
         checks.append(_check("config keys", "ok", "all keys recognized"))
 
+    from .skills import project_skill_count
+
+    project_skills = project_skill_count(config.cwd)
+    if project_skills and not config.project_trusted:
+        checks.append(
+            _check(
+                "skills",
+                "warn",
+                f"{project_skills} project skill file(s) in .heads/skills are not loaded; use --trust-project",
+            )
+        )
+    else:
+        checks.append(
+            _check(
+                "skills",
+                "ok",
+                f"{project_skills} project skill file(s)" if project_skills else "no project skills",
+            )
+        )
+
     settings = getattr(provider, "settings", provider)
     checks.append(
         _check(

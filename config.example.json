@@ -220,7 +220,8 @@
     "timeout": 20,
     "max_bytes": 2000000,
     "max_chars": 15000,
-    "allow_local": false
+    "allow_local": false,
+    "allow_domains": []
   },
   "hooks": {
     "session_start": [],

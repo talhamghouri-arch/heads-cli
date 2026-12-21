@@ -13,6 +13,9 @@ All notable changes to this project. The format follows
 - `shell.sandbox_hide_home` mounts an empty tmpfs over home directories under
   `bwrap`, so a sandboxed command cannot read saved keys or shell history.
 - `--stream-json` and `--json` output redacts credential-shaped values.
+- `web.allow_domains` restricts `web_fetch` to a host list, and doctor reports
+  project skills that were skipped for lack of trust.
+- `/commands` lists command files that a built-in command shadows.
 - Doctor reports the read limits of the `bwrap` and `sandbox-exec` backends.
 - Agent skills, `heads replay`, session CLI commands, budgets, repo map, and
   the versioned stream contract.

@@ -146,13 +146,33 @@ def _host_is_private(host: str) -> bool:
     return False
 
 
-def validate_url(url: str, allow_local: bool = False) -> str:
+def _host_allowed(host: str, domains: list[str] | None) -> bool:
+    """True when the host matches the allowlist, or the allowlist is empty."""
+    if not domains:
+        return True
+    host = host.lower().rstrip(".")
+    for domain in domains:
+        name = str(domain or "").strip().lower().lstrip(".").rstrip(".")
+        if not name:
+            continue
+        if host == name or host.endswith("." + name):
+            return True
+    return False
+
+
+def validate_url(
+    url: str, allow_local: bool = False, allow_domains: list[str] | None = None
+) -> str:
     url = str(url or "").strip()
     parts = urllib.parse.urlsplit(url)
     if parts.scheme not in ("http", "https"):
         raise ValueError("url must start with http:// or https://")
     if not parts.hostname:
         raise ValueError("url is missing a host")
+    if not _host_allowed(parts.hostname, allow_domains):
+        raise ValueError(
+            f"refusing to fetch {parts.hostname}: it is not in web.allow_domains"
+        )
     if not allow_local and _host_is_private(parts.hostname):
         raise ValueError("refusing to fetch a private or loopback address (set web.allow_local to override)")
     return url
@@ -161,12 +181,13 @@ def validate_url(url: str, allow_local: bool = False) -> str:
 class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Reject redirects that leave http(s) or point at a private address."""
 
-    def __init__(self, allow_local: bool):
+    def __init__(self, allow_local: bool, allow_domains: list[str] | None = None):
         super().__init__()
         self.allow_local = allow_local
+        self.allow_domains = allow_domains
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        validate_url(newurl, self.allow_local)
+        validate_url(newurl, self.allow_local, self.allow_domains)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
@@ -308,13 +329,13 @@ class _GuardedHTTPSHandler(urllib.request.HTTPSHandler):
         )
 
 
-def _opener(allow_local: bool) -> urllib.request.OpenerDirector:
+def _opener(allow_local: bool, allow_domains: list[str] | None = None) -> urllib.request.OpenerDirector:
     context = _ssl_context()
     # Connect directly to the checked address. Environment proxies are ignored
     # so a proxy cannot make the request to an address that was never checked.
     return urllib.request.build_opener(
         urllib.request.ProxyHandler({}),
-        _SafeRedirectHandler(allow_local),
+        _SafeRedirectHandler(allow_local, allow_domains),
         _GuardedHTTPHandler(allow_local),
         _GuardedHTTPSHandler(allow_local, context),
     )
@@ -330,8 +351,14 @@ def _inflate_limited(data: bytes, wbits: int, limit: int) -> tuple[bytes | None,
     return output[:limit], len(output) > limit
 
 
-def _fetch(url: str, timeout: float, max_bytes: int, allow_local: bool) -> tuple[str, str, str, bool]:
-    url = validate_url(url, allow_local)
+def _fetch(
+    url: str,
+    timeout: float,
+    max_bytes: int,
+    allow_local: bool,
+    allow_domains: list[str] | None = None,
+) -> tuple[str, str, str, bool]:
+    url = validate_url(url, allow_local, allow_domains)
     request = urllib.request.Request(
         url,
         headers={
@@ -341,7 +368,7 @@ def _fetch(url: str, timeout: float, max_bytes: int, allow_local: bool) -> tuple
             "Accept-Encoding": "identity",
         },
     )
-    opener = _opener(allow_local)
+    opener = _opener(allow_local, allow_domains)
     try:
         with opener.open(request, timeout=timeout) as response:
             final_url = response.geturl() or url
@@ -444,11 +471,15 @@ def web_fetch_tool(ctx: ToolContext, args: dict[str, Any]) -> ToolOutput:
     if not url:
         raise ValueError("url is required")
     max_chars = max(500, min(int(args.get("max_chars") or web.get("max_chars", 20_000)), 100_000))
+    domains = web.get("allow_domains") or []
+    if not isinstance(domains, list):
+        domains = []
     body, content_type, final_url, truncated = _fetch(
         url,
         float(web.get("timeout", 20)),
         int(web.get("max_bytes", 2_000_000)),
         bool(web.get("allow_local", False)),
+        [str(item) for item in domains],
     )
     title = ""
     if "html" in content_type.lower() or body.lstrip().startswith("<"):

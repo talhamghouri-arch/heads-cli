@@ -119,7 +119,7 @@ SECTION_KEYS: dict[str, tuple[str, ...]] = {
         "sandbox_network",
         "sandbox_hide_home",
     ),
-    "web": ("enabled", "fetch", "search", "timeout", "max_bytes", "max_chars", "allow_local"),
+    "web": ("enabled", "fetch", "search", "timeout", "max_bytes", "max_chars", "allow_local", "allow_domains"),
     "hooks": ("session_start", "pre_tool", "post_tool"),
     "mcp": ("servers", "timeout"),
     "agent": (
@@ -397,6 +397,9 @@ DEFAULTS: dict[str, Any] = {
         # Allow fetching loopback/private addresses. Off by default so a
         # prompt-injected page cannot turn web_fetch into an SSRF probe.
         "allow_local": False,
+        # Optional egress allowlist. An empty list means any public host. When
+        # set, web_fetch may contact only these domains and their subdomains.
+        "allow_domains": [],
     },
     "hooks": {
         # Each entry is a shell command string, or {"command": ..., "tools": [...]}.
@@ -739,6 +742,9 @@ class Config:
         servers = (raw.get("mcp") or {}).get("servers")
         if servers is not None and not isinstance(servers, dict):
             raise ConfigError("mcp.servers must be an object of server definitions")
+        domains = (raw.get("web") or {}).get("allow_domains")
+        if domains is not None and not isinstance(domains, list):
+            raise ConfigError("web.allow_domains must be an array of domain names")
 
         return cls(
             raw=raw,

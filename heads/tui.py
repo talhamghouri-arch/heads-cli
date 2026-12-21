@@ -15,7 +15,7 @@ from .media import MAX_IMAGES, MAX_TOTAL_BYTES, ImageError, describe, image_path
 from .prompt import memory_names
 from .providers import Provider, ProviderError, RoutingProvider
 from .session import Session, SessionError
-from .slash import SLASH_COMMANDS, SLASH_DESCRIPTIONS, SlashCommands
+from .slash import RESERVED_COMMANDS, SLASH_COMMANDS, SLASH_DESCRIPTIONS, SlashCommands
 from .ui.lineedit import LineReader
 from .ui.logo import MARK_WIDTH, terminal_mark
 from .ui.render import color_enabled, sanitize
@@ -48,10 +48,21 @@ class HeadsApp(SlashCommands):
         self._custom_lookup = {name.lower(): command for name, command in self.custom_commands.items()}
         if self.custom_commands:
             # Custom commands join the palette alongside the built-ins.
-            self.reader.commands = [*SLASH_COMMANDS, *(f"/{name}" for name in sorted(self.custom_commands))]
+            self.reader.commands = [
+                *SLASH_COMMANDS,
+                *(
+                    f"/{name}"
+                    for name in sorted(self.custom_commands)
+                    if name.lower() not in RESERVED_COMMANDS
+                ),
+            ]
             self.reader.descriptions = {
                 **SLASH_DESCRIPTIONS,
-                **{f"/{name}": cmd.description for name, cmd in self.custom_commands.items()},
+                **{
+                    f"/{name}": cmd.description
+                    for name, cmd in self.custom_commands.items()
+                    if name.lower() not in RESERVED_COMMANDS
+                },
             }
         self.agent: Agent = create_agent(provider, config, session, self.ui, mode=config.mode)
         self._model_choices: list[tuple[str, str]] = []

@@ -121,12 +121,38 @@ class WebToolTests(unittest.TestCase):
         self.assertTrue(capped)
         self.assertEqual(len(output), 1000)
 
+    def test_allow_domains_blocks_other_hosts(self):
+        self.config.raw["web"]["allow_local"] = True
+        self.config.raw["web"]["allow_domains"] = ["example.org"]
+        result = self.registry.run("web_fetch", {"url": "https://python.org/"}, self.ctx)
+        self.assertTrue(result.is_error)
+        self.assertIn("not in web.allow_domains", result.text)
+
     def test_web_can_be_disabled(self):
         self.config.raw["web"]["enabled"] = False
         self.assertEqual(web_tools(self.config), [])
         result = self.registry.run("web_fetch", {"url": "https://example.test"}, self.ctx)
         self.assertTrue(result.is_error)
         self.assertIn("disabled", result.text)
+
+
+class AllowDomainTests(unittest.TestCase):
+    def test_exact_host_and_subdomain_match(self):
+        allowed = ["python.org"]
+        self.assertEqual(validate_url("https://python.org/3/", False, allowed), "https://python.org/3/")
+        self.assertEqual(
+            validate_url("https://docs.python.org/3/", False, allowed),
+            "https://docs.python.org/3/",
+        )
+
+    def test_lookalike_and_other_hosts_are_refused(self):
+        allowed = ["python.org"]
+        for url in ("https://evil.com/", "https://python.org.evil.com/", "https://notpython.org/"):
+            with self.assertRaises(ValueError):
+                validate_url(url, False, allowed)
+
+    def test_empty_allowlist_allows_any_host(self):
+        self.assertEqual(validate_url("https://example.com/", False, []), "https://example.com/")
 
 
 if __name__ == "__main__":

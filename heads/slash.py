@@ -135,6 +135,7 @@ HELP_TEXT = """# Heads commands
 - `/hooks` show lifecycle hooks from config
 - `/mcp` show MCP servers and the tools they expose
 - Add a command: write `.heads/commands/name.md` with a prompt body; `$ARGUMENTS` is replaced by text after `/name`
+- A built-in command always wins over a command file with the same name; `/commands` lists the ignored files
 - Add a skill: write `.heads/skills/<name>/SKILL.md` with `name` and `description` frontmatter
 
 **Input**
@@ -635,6 +636,11 @@ class SlashCommands:
             self.ui.notice("No custom commands. Add .heads/commands/<name>.md")
             return
         self.ui.write_line(f"custom commands - {len(self.custom_commands)}")
+        shadowed = sorted(
+            name for name in self.custom_commands if name.lower() in RESERVED_COMMANDS
+        )
+        for name in shadowed:
+            self.ui.print_dim(f"  /{name} is ignored: a built-in command has that name")
         for name in sorted(self.custom_commands):
             command = self.custom_commands[name]
             self.ui.write_line(f"  /{name:<16} {sanitize(command.description)}")
