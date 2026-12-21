@@ -13,7 +13,15 @@ The runtime is Python 3.10+ with no third-party dependencies.
 ## Install
 
 ```bash
-cd Heads-CLI
+python -m pip install "git+https://github.com/talhamghouri-arch/heads-cli.git"
+heads --version
+```
+
+Or install from a clone:
+
+```bash
+git clone https://github.com/talhamghouri-arch/heads-cli.git
+cd heads-cli
 python -m pip install -e .
 heads --version
 ```
