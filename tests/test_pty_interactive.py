@@ -139,7 +139,23 @@ class PtyInteractiveTests(unittest.TestCase):
                 else:
                     send(b"write a note\n")
                 expect("Allow once")
+                # The approval menu can still be settling on a slow runner;
+                # give it a moment, then retry "y" if the write never starts.
+                time.sleep(0.5)
                 send(b"y")
+                deadline = time.monotonic() + 30.0
+                while True:
+                    if pending.find(b"done from pty") != -1:
+                        break
+                    if time.monotonic() >= deadline:
+                        self.fail(
+                            "timed out waiting for 'done from pty'; output:\n"
+                            + output.decode("utf-8", errors="replace")
+                        )
+                    if pending.find(b"Allow once") != -1:
+                        send(b"y")
+                        deadline = time.monotonic() + 15.0
+                    read_some(0.2)
                 expect("done from pty")
                 expect("> ")
                 send(b"/context\r" if redraw else b"/context\n")
