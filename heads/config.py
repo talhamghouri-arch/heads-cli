@@ -748,7 +748,10 @@ class Config:
 
         return cls(
             raw=raw,
-            cwd=cwd,
+            # Resolve once so tools, permissions, and saved sessions compare
+            # the same paths on systems where a temp folder is a symlink
+            # (macOS /var -> /private/var).
+            cwd=cwd.resolve(),
             home=home,
             user_path=user_path,
             project_root=project_root,
@@ -865,7 +868,17 @@ class Config:
                 return self.raw.get(key)
             return default
 
-        base = base_url or (os.environ.get("HEADS_BASE_URL") if inherit_base else None) or pick("base_url", default_base)
+        base = base_url or (os.environ.get("HEADS_BASE_URL") if inherit_base else None)
+        if not base:
+            entry_base = entry.get("base_url")
+            default_entry = (DEFAULTS.get("providers") or {}).get(provider_name) or {}
+            top_level_base = self.raw.get("base_url") if inherit_base else None
+            # A top-level base_url is the user's own setting, so it wins over
+            # the provider default that DEFAULTS fills into the entry.
+            if top_level_base and (not entry_base or entry_base == default_entry.get("base_url")):
+                base = top_level_base
+            else:
+                base = entry_base or pick("base_url", default_base)
         if inherit_model:
             model_name = model or os.environ.get("HEADS_MODEL") or pick("model", default_model)
         else:

@@ -229,6 +229,21 @@ def _line_outline(language: str, text: str) -> tuple[list[str], list[str]]:
     return symbols, imports
 
 
+def _relative_root(base: Path, cwd: Path) -> str:
+    """Relative root path, or "." for the workspace itself."""
+    try:
+        resolved_base = base.resolve()
+        resolved_cwd = cwd.resolve()
+    except (OSError, RuntimeError):
+        return base.as_posix()
+    if resolved_base == resolved_cwd:
+        return "."
+    try:
+        return resolved_base.relative_to(resolved_cwd).as_posix()
+    except ValueError:
+        return base.as_posix()
+
+
 def _outline(language: str, text: str) -> tuple[list[str], list[str]]:
     if language == "python":
         symbols, imports = _python_outline(text)
@@ -316,7 +331,7 @@ def build_repo_map(
             break
     rows.sort(key=lambda row: row["path"])
     return {
-        "root": base.relative_to(cwd).as_posix() if base != cwd else ".",
+        "root": _relative_root(base, cwd),
         "files": rows,
         "languages": dict(sorted(languages.items())),
         "skipped": skipped,

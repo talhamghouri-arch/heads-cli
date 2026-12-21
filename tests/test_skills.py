@@ -194,7 +194,7 @@ class SkillToolTests(unittest.TestCase):
             registry = default_registry(include_task=False)
             result = registry.run("skill", {"name": "design-taste-frontend"}, ctx)
             self.assertFalse(result.is_error)
-            folder = (cwd / ".heads" / "skills" / "taste-skill").as_posix()
+            folder = (cwd.resolve() / ".heads" / "skills" / "taste-skill").resolve().as_posix()
             self.assertIn(f"Skill folder: {folder}", result.text.replace("\\", "/"))
             self.assertIn("Run node <skill>/scripts/start.mjs.", result.text)
 
@@ -275,7 +275,7 @@ class SkillSlashTests(unittest.TestCase):
         app._slash("/skill design-taste-frontend build a landing page")
         self.assertEqual(len(app.turns), 1)
         prompt = app.turns[0]
-        folder = (cwd / ".heads" / "skills" / "taste-skill").as_posix()
+        folder = (cwd.resolve() / ".heads" / "skills" / "taste-skill").resolve().as_posix()
         self.assertIn(f"Skill folder: {folder}", prompt.replace("\\", "/"))
         self.assertIn("<skill name=\"design-taste-frontend\">", prompt)
         self.assertTrue(prompt.endswith("Task:\nbuild a landing page"))

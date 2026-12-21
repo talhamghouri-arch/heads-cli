@@ -15,7 +15,7 @@ from heads.util import find_project_root
 class ProjectRootTests(unittest.TestCase):
     def test_global_heads_directory_is_not_a_project_marker(self):
         with tempfile.TemporaryDirectory() as tmp:
-            fake_home = Path(tmp) / "home"
+            fake_home = Path(tmp).resolve() / "home"
             heads_home = fake_home / ".heads"
             heads_home.mkdir(parents=True)
             project = fake_home / "code" / "app"
@@ -28,7 +28,7 @@ class ProjectRootTests(unittest.TestCase):
 
     def test_real_project_markers_still_win(self):
         with tempfile.TemporaryDirectory() as tmp:
-            fake_home = Path(tmp) / "home"
+            fake_home = Path(tmp).resolve() / "home"
             (fake_home / ".heads").mkdir(parents=True)
             project = fake_home / "code" / "app"
             project.mkdir(parents=True)
@@ -39,7 +39,7 @@ class ProjectRootTests(unittest.TestCase):
 
     def test_config_under_home_does_not_read_the_user_file_as_a_project_file(self):
         with tempfile.TemporaryDirectory() as tmp:
-            fake_home = Path(tmp) / "home"
+            fake_home = Path(tmp).resolve() / "home"
             heads_home = fake_home / ".heads"
             heads_home.mkdir(parents=True)
             (heads_home / "config.json").write_text(

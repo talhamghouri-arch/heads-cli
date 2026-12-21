@@ -241,7 +241,7 @@ class ShellToolTests(ToolTestCase):
         )
         chunks: list[str] = []
         self.ctx.output_callback = chunks.append
-        result = self.run_tool("shell", command=f'& "{sys.executable}" stream.py')
+        result = self.run_tool("shell", command=(f'& "{sys.executable}" stream.py' if os.name == "nt" else f'"{sys.executable}" stream.py'))
         self.assertFalse(result.is_error, result.text)
         joined = "".join(chunks)
         self.assertIn("first", joined)
@@ -254,7 +254,7 @@ class ShellToolTests(ToolTestCase):
             "envcheck.py",
             "import os\nprint(os.environ.get('HEADS_TEST_TOKEN', 'MISSING'))\n",
         )
-        result = self.run_tool("shell", command=f'& "{sys.executable}" envcheck.py')
+        result = self.run_tool("shell", command=(f'& "{sys.executable}" envcheck.py' if os.name == "nt" else f'"{sys.executable}" envcheck.py'))
         self.assertFalse(result.is_error, result.text)
         self.assertIn("MISSING", result.text)
         self.assertNotIn("super-secret-value", result.text)
@@ -262,14 +262,14 @@ class ShellToolTests(ToolTestCase):
     def test_output_is_capped(self):
         self.config.raw["shell"]["max_output"] = 200
         self._script("big.py", "print('x' * 5000)\n")
-        result = self.run_tool("shell", command=f'& "{sys.executable}" big.py')
+        result = self.run_tool("shell", command=(f'& "{sys.executable}" big.py' if os.name == "nt" else f'"{sys.executable}" big.py'))
         self.assertIn("output truncated", result.text)
         self.assertLess(len(result.text), 1000)
         self.assertLess(len(result.text), 5000)
 
     def test_timeout_kills_process(self):
         self._script("slow.py", "import time\ntime.sleep(10)\n")
-        result = self.run_tool("shell", command=f'& "{sys.executable}" slow.py', timeout=1)
+        result = self.run_tool("shell", command=(f'& "{sys.executable}" slow.py' if os.name == "nt" else f'"{sys.executable}" slow.py'), timeout=1)
         self.assertTrue(result.is_error)
         self.assertIn("timed out", result.text)
         self.assertTrue(result.data["timed_out"])
@@ -282,7 +282,7 @@ class ShellToolTests(ToolTestCase):
         timer.start()
         self.addCleanup(timer.cancel)
         started = time.monotonic()
-        result = self.run_tool("shell", command=f'& "{sys.executable}" slow.py', timeout=30)
+        result = self.run_tool("shell", command=(f'& "{sys.executable}" slow.py' if os.name == "nt" else f'"{sys.executable}" slow.py'), timeout=30)
         elapsed = time.monotonic() - started
         self.assertTrue(result.is_error)
         self.assertIn("cancelled", result.text.lower())

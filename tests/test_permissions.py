@@ -12,7 +12,7 @@ from heads.permissions import PermissionPolicy, WorkspacePathError, env_allowed,
 class PermissionTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()
         self.cwd = self.root / "repo"
         self.cwd.mkdir()
 

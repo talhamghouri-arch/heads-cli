@@ -361,6 +361,26 @@ class ProviderCatalogTests(unittest.TestCase):
         with self.assertRaises(ConfigError):
             Config.load(self.cwd)
 
+    def test_top_level_base_url_overrides_the_provider_default(self):
+        self.home.joinpath("config.json").write_text(
+            json.dumps({"base_url": "http://127.0.0.1:9999/v1"}), encoding="utf-8"
+        )
+        config = Config.load(self.cwd)
+        self.assertEqual(config.provider().base_url, "http://127.0.0.1:9999/v1")
+
+    def test_provider_entry_base_url_still_wins(self):
+        self.home.joinpath("config.json").write_text(
+            json.dumps(
+                {
+                    "base_url": "http://127.0.0.1:9999/v1",
+                    "providers": {"openai": {"base_url": "https://explicit.example/v1"}},
+                }
+            ),
+            encoding="utf-8",
+        )
+        config = Config.load(self.cwd)
+        self.assertEqual(config.provider().base_url, "https://explicit.example/v1")
+
 
 if __name__ == "__main__":
     unittest.main()
