@@ -526,3 +526,7 @@ tests/               stdlib unittest suite and fake servers
 ## License
 
 MIT
+
+## Author & Demos
+
+Built and maintained as part of Hyper Topic — CLI walkthroughs, local tooling notes, and release demos: https://www.youtube.com/@HyperTopic
