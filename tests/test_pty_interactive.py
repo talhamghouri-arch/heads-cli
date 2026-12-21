@@ -161,13 +161,15 @@ class PtyInteractiveTests(unittest.TestCase):
                 send(b"/context\r" if redraw else b"/context\n")
                 expect("context")
                 expect("Ctrl+G or click the status line to reopen")
-                # Ctrl+D and /exit are both flaky on macOS ptys, so exit via
-                # two Ctrl+C keystrokes, which the line reader turns into an
-                # exit without depending on pty EOF. It still prints
-                # "session saved:" and returns 0.
-                send(b"\x03")
-                time.sleep(0.3)
-                send(b"\x03")
+                if redraw:
+                    # In raw mode Ctrl+D can be swallowed by macOS ptys, so
+                    # exit via two Ctrl+C keystrokes instead. The line reader
+                    # handles them without pty EOF.
+                    send(b"\x03")
+                    time.sleep(0.3)
+                    send(b"\x03")
+                else:
+                    send(b"\x04")
                 try:
                     expect("session saved:", timeout=10.0)
                 except AssertionError:
