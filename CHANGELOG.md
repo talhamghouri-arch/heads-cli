@@ -32,6 +32,6 @@ All notable changes to this project. The format follows
   through `.heads/skills` without an explicit trust decision.
 - `--stream-json` no longer writes API keys and tokens into CI logs.
 
-## [0.1.0] - 2026-12-21
+## [1.0.0] - 2026-12-21
 
-First public version.
+Version 1.0. First public version.

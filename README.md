@@ -4,6 +4,8 @@
 
 # Heads CLI
 
+**Version 1.0**
+
 Heads is a local-first terminal coding agent. It reads and edits files, runs commands, keeps a task plan, and delegates independent investigations to read-only subagents. It connects to Anthropic, OpenAI, Grok (xAI), OpenRouter, Groq, Google AI Studio, Qwen (DashScope), GLM (Z.AI), DeepSeek, Mistral, Together AI, Fireworks AI, Perplexity, Cerebras, NVIDIA NIM, Moonshot (Kimi), DeepInfra, and SambaNova, plus local servers such as Ollama, LM Studio, and llama.cpp.
 
 The runtime is Python 3.10+ with no third-party dependencies.

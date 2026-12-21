@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Security fixes apply to the current `main` branch and the latest release.
+Security fixes apply to the current `main` branch and version 1.0.
 
 ## Report a vulnerability
 
