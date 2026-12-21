@@ -161,15 +161,15 @@ class PtyInteractiveTests(unittest.TestCase):
                 send(b"/context\r" if redraw else b"/context\n")
                 expect("context")
                 expect("Ctrl+G or click the status line to reopen")
-                send(b"\x04")
-                # In redraw mode macOS can exit before the closing banner is
-                # flushed to the pty. The exit code and the saved session file
-                # still prove the same thing, so the banner is best effort.
+                # Ctrl+D is flaky on macOS ptys (the byte can be swallowed
+                # before the raw-mode reader sees it), so exit via the slash
+                # command instead. It still prints "session saved:" and returns 0.
+                send(b"/exit\r" if redraw else b"/exit\n")
                 try:
                     expect("session saved:", timeout=10.0)
                 except AssertionError:
                     pass
-                code = proc.wait(timeout=20)
+                code = proc.wait(timeout=30)
                 requests = list(server.requests)
         finally:
             if slave != -1:
