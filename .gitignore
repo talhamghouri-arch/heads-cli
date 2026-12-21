@@ -18,3 +18,4 @@ venv/
 .heads/checkpoints/
 .heads/exports/
 .heads/history.json
+.heads/credentials.json

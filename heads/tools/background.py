@@ -18,7 +18,14 @@ from typing import Any
 
 from ..util import format_duration
 from .base import Tool, ToolContext, ToolOutput
-from .shell import _clean_env, _kill_tree, _shell_argv
+from .shell import (
+    _clean_env,
+    _kill_tree,
+    _shell_argv,
+    sandbox_argv,
+    sandbox_available,
+    sandbox_backend,
+)
 
 MAX_JOBS = 8
 MAX_BUFFER = 200_000
@@ -123,7 +130,17 @@ def background_tool(ctx: ToolContext, args: dict[str, Any]) -> ToolOutput:
     table = _table(ctx)
     if _running(table) >= MAX_JOBS:
         raise ValueError(f"{MAX_JOBS} background jobs are already running; stop one first")
-    argv = _shell_argv(command)
+    backend = sandbox_backend(ctx)
+    if backend != "off" and not sandbox_available(backend):
+        raise ValueError(f"shell sandbox {backend!r} is enabled but its executable is not installed")
+    argv = sandbox_argv(
+        backend,
+        _shell_argv(command),
+        workdir,
+        ctx.cwd,
+        image=str(ctx.config.shell.get("sandbox_image") or "debian:stable-slim"),
+        network=bool(ctx.config.shell.get("sandbox_network", False)),
+    )
     kwargs: dict[str, Any] = {}
     if os.name == "nt":
         kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP

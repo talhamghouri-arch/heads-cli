@@ -92,5 +92,30 @@ class ApprovalTests(unittest.TestCase):
         self.assertIn("not interactive", buffer.getvalue())
 
 
+class ChoiceTests(unittest.TestCase):
+    def build_ui(self):
+        from heads.ui.terminal import TerminalUI
+
+        config = mock.Mock()
+        config.ui = {"color": False, "spinner": False}
+        with mock.patch("heads.ui.terminal.color_enabled", return_value=False):
+            return TerminalUI(config)
+
+    def test_request_choice_returns_menu_index(self):
+        ui = self.build_ui()
+        buffer = io.StringIO()
+        with mock.patch("heads.ui.terminal._interactive", return_value=True), mock.patch(
+            "heads.ui.terminal.choose_option", return_value=1
+        ), contextlib.redirect_stdout(buffer):
+            answer = ui.request_choice("Pick a key", ["A", "B", "Cancel"])
+        self.assertEqual(answer, 1)
+        self.assertIn("Pick a key", buffer.getvalue())
+
+    def test_request_choice_is_none_without_a_tty(self):
+        ui = self.build_ui()
+        with mock.patch("heads.ui.terminal._interactive", return_value=False):
+            self.assertIsNone(ui.request_choice("Pick a key", ["A", "Cancel"]))
+
+
 if __name__ == "__main__":
     unittest.main()

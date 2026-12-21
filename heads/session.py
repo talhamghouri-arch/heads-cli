@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
@@ -15,6 +16,35 @@ from .util import atomic_write_text, iso_now, now_short, read_json, restrict_fil
 
 SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 
+# Workspace snapshots are a bounded safety net for shell and direct edits.
+# Ignored directories and oversized files are left alone; if the workspace is
+# too large the snapshot is marked incomplete and rewind will not delete files
+# it did not record.
+SNAPSHOT_SKIP_DIRS = {
+    ".git",
+    ".hg",
+    ".svn",
+    ".heads",
+    "__pycache__",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    "node_modules",
+    ".venv",
+    "venv",
+    "env",
+    ".tox",
+    "dist",
+    "build",
+    "target",
+    ".next",
+    ".nuxt",
+    "coverage",
+}
+MAX_SNAPSHOT_FILES = 2000
+MAX_SNAPSHOT_BYTES = 25_000_000
+MAX_SNAPSHOT_FILE_BYTES = 2_000_000
+
 
 def _within(path: Path, root: Path) -> bool:
     try:
@@ -22,6 +52,22 @@ def _within(path: Path, root: Path) -> bool:
         return True
     except ValueError:
         return False
+
+
+def _safe_relative_path(cwd: Path, rel: Any) -> Path | None:
+    """Resolve a snapshot-relative path and reject escapes or symlink tricks."""
+    if not isinstance(rel, str) or not rel.strip() or "\x00" in rel:
+        return None
+    candidate = Path(rel)
+    if candidate.is_absolute() or ".." in candidate.parts:
+        return None
+    try:
+        resolved = (cwd / candidate).resolve()
+    except (OSError, RuntimeError):
+        return None
+    if not _within(resolved, cwd.resolve()):
+        return None
+    return cwd / candidate
 
 
 class SessionError(Exception):
@@ -34,7 +80,7 @@ def ensure_project_dirs(cwd: Path) -> None:
     (data_dir / "checkpoints").mkdir(parents=True, exist_ok=True)
     ignore = data_dir / ".gitignore"
     if not ignore.exists():
-        ignore.write_text("sessions/\ncheckpoints/\nexports/\nhistory.json\n", encoding="utf-8")
+        ignore.write_text("sessions/\ncheckpoints/\nexports/\nhistory.json\ncredentials.json\n", encoding="utf-8")
 
 
 def _hash_bytes(data: bytes) -> str:
@@ -226,17 +272,197 @@ class Session:
 
     # ---- turns and rewind -----------------------------------------------------
 
+    @property
+    def snapshot_dir(self) -> Path:
+        return self.checkpoint_dir / "snapshots"
+
+    def _workspace_files(self) -> tuple[dict[str, Path], bool]:
+        """Return bounded workspace files keyed by relative POSIX path."""
+        root = self.cwd.resolve()
+        files: dict[str, Path] = {}
+        total = 0
+        complete = True
+        if not root.is_dir():
+            return files, False
+        for dirpath, dirnames, filenames in os.walk(root):
+            base = Path(dirpath)
+            dirnames[:] = sorted(
+                name
+                for name in dirnames
+                if name not in SNAPSHOT_SKIP_DIRS and not (base / name).is_symlink()
+            )
+            for name in sorted(filenames):
+                path = base / name
+                try:
+                    if path.is_symlink() or not path.is_file():
+                        complete = False
+                        continue
+                    rel = path.resolve().relative_to(root).as_posix()
+                    size = path.stat().st_size
+                except (OSError, ValueError):
+                    complete = False
+                    continue
+                if (
+                    len(files) >= MAX_SNAPSHOT_FILES
+                    or size > MAX_SNAPSHOT_FILE_BYTES
+                    or total + size > MAX_SNAPSHOT_BYTES
+                ):
+                    complete = False
+                    continue
+                files[rel] = path
+                total += size
+        return files, complete
+
+    def _workspace_hashes(self) -> dict[str, str]:
+        files, _ = self._workspace_files()
+        hashes: dict[str, str] = {}
+        for rel, path in files.items():
+            try:
+                hashes[rel] = _hash_bytes(path.read_bytes())
+            except OSError:
+                continue
+        return hashes
+
+    def _snapshot_path(self, index: int) -> Path:
+        return self.snapshot_dir / f"{index:04d}"
+
+    def _load_snapshot(self, index: int) -> dict[str, Any]:
+        path = self._snapshot_path(index) / "meta.json"
+        try:
+            meta = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError) as exc:
+            raise SessionError(f"workspace snapshot is corrupt: {exc}") from exc
+        if not isinstance(meta, dict) or not isinstance(meta.get("files"), dict):
+            raise SessionError("workspace snapshot is corrupt")
+        for rel, item in meta["files"].items():
+            if _safe_relative_path(self.cwd, rel) is None or not isinstance(item, dict):
+                raise SessionError("workspace snapshot contains an unsafe path")
+        return meta
+
+    def _create_snapshot(self, index: int) -> int | None:
+        try:
+            files, complete = self._workspace_files()
+            folder = self._snapshot_path(index)
+            if folder.exists():
+                shutil.rmtree(folder, ignore_errors=True)
+            folder.mkdir(parents=True, exist_ok=True)
+            if os.name != "nt":
+                try:
+                    os.chmod(folder, 0o700)
+                except OSError:
+                    pass
+            entries: dict[str, dict[str, str]] = {}
+            for number, (rel, path) in enumerate(sorted(files.items()), start=1):
+                data = path.read_bytes()
+                backup_name = f"{number:06d}.bak"
+                backup_path = folder / backup_name
+                backup_path.write_bytes(data)
+                if os.name != "nt":
+                    try:
+                        os.chmod(backup_path, 0o600)
+                    except OSError:
+                        pass
+                entries[rel] = {"sha256": _hash_bytes(data), "backup": backup_name}
+            meta = {
+                "version": 1,
+                "index": index,
+                "created_at": iso_now(),
+                "complete": complete,
+                "files": entries,
+                "after": None,
+            }
+            write_json(folder / "meta.json", meta)
+            return index
+        except (OSError, ValueError):
+            return None
+
+    def _finalize_snapshot(self, index: int) -> None:
+        try:
+            meta = self._load_snapshot(index)
+            if not meta or meta.get("after") is not None:
+                return
+            meta["after"] = self._workspace_hashes()
+            write_json(self._snapshot_path(index) / "meta.json", meta)
+        except (SessionError, OSError, ValueError):
+            pass
+
+    def finish_turn(self) -> None:
+        """Record the workspace state at the end of the current turn."""
+        if not self.turns:
+            return
+        try:
+            index = int(self.turns[-1].get("snapshot_index"))
+        except (TypeError, ValueError):
+            return
+        self._finalize_snapshot(index)
+
     def begin_turn(self) -> dict[str, Any]:
         """Mark the start of a user turn so /rewind can return to it."""
+        if self.turns:
+            # Close the previous turn's snapshot before the next change starts.
+            self.finish_turn()
+        index = len(self.turns) + 1
         record = {
-            "index": len(self.turns) + 1,
+            "index": index,
             "message_index": len(self.messages),
             "checkpoint_index": len(self.checkpoints),
+            "snapshot_index": self._create_snapshot(index),
             "created_at": iso_now(),
         }
         self.turns.append(record)
         self.save()
         return record
+
+    def _snapshot_rewind_plan(
+        self,
+        target: dict[str, Any],
+        force: bool,
+    ) -> tuple[list[str], list[str], str]:
+        """Plan workspace restoration from the target turn's snapshot."""
+        try:
+            target_snapshot = int(target.get("snapshot_index"))
+        except (TypeError, ValueError):
+            return [], [], ""
+        meta = self._load_snapshot(target_snapshot)
+        if not meta:
+            return [], [], ""
+        snapshot_files = meta.get("files") or {}
+        current = self._workspace_hashes()
+        last_index = None
+        if self.turns:
+            try:
+                last_index = int(self.turns[-1].get("snapshot_index"))
+            except (TypeError, ValueError):
+                last_index = None
+        expected: dict[str, str] | None = None
+        if last_index is not None:
+            last_meta = self._load_snapshot(last_index)
+            if isinstance(last_meta.get("after"), dict):
+                expected = last_meta["after"]
+        if expected is None:
+            # No end-of-turn record (for example a hand-built session): the
+            # current workspace is the best available baseline.
+            expected = current
+        restore: list[str] = []
+        remove: list[str] = []
+        for rel, item in sorted(snapshot_files.items()):
+            if not isinstance(item, dict):
+                continue
+            if current.get(rel) != item.get("sha256"):
+                restore.append(rel)
+        if meta.get("complete") is True:
+            for rel in sorted(current):
+                if rel not in snapshot_files:
+                    remove.append(rel)
+        blockers: list[str] = []
+        if not force:
+            for rel in (*restore, *remove):
+                if expected.get(rel) != current.get(rel):
+                    blockers.append(f"{rel} changed after this turn (use --force to overwrite)")
+                    break
+        return restore, remove, (blockers[0] if blockers else "")
 
     def _changed_since_checkpoint(self, checkpoint: dict[str, Any], roots: list[Path]) -> str:
         """Return a blocker message when manual edits make this checkpoint unsafe to rewind."""
@@ -310,6 +536,84 @@ class Session:
                 if blocker:
                     result["reason"] = blocker
                     return result
+        try:
+            restore, remove, snapshot_blocker = self._snapshot_rewind_plan(target, force)
+        except SessionError as exc:
+            result["reason"] = str(exc)
+            return result
+        if snapshot_blocker:
+            result["reason"] = snapshot_blocker
+            return result
+        # Verify snapshot blobs before touching anything.
+        if restore:
+            snapshot_folder = self._snapshot_path(int(target.get("snapshot_index")))
+            meta = self._load_snapshot(int(target.get("snapshot_index")))
+            for rel in restore:
+                item = (meta.get("files") or {}).get(rel) or {}
+                backup = str(item.get("backup") or "")
+                if not backup or Path(backup).name != backup or not (snapshot_folder / backup).is_file():
+                    result["reason"] = f"snapshot backup missing for {rel}"
+                    return result
+        checkpoint_before = copy.deepcopy(self.checkpoints)
+        journal: dict[Path, bytes | None] = {}
+        backup_journal: dict[Path, bytes] = {}
+
+        def journal_file(path: Path) -> None:
+            if path in journal:
+                return
+            try:
+                if path.is_file() and not path.is_symlink():
+                    journal[path] = path.read_bytes()
+                else:
+                    journal[path] = None
+            except OSError:
+                journal[path] = None
+
+        def rollback() -> None:
+            for path, data in journal.items():
+                try:
+                    if data is None:
+                        if path.is_file() and not path.is_symlink():
+                            path.unlink()
+                    else:
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_bytes(data)
+                except OSError:
+                    pass
+            for path, data in backup_journal.items():
+                try:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(data)
+                except OSError:
+                    pass
+            self.checkpoints[:] = checkpoint_before
+            self.save()
+
+        for checkpoint in pending:
+            raw_path = checkpoint.get("path")
+            if raw_path:
+                try:
+                    pending_path: Path | None = Path(str(raw_path))
+                    if not pending_path.is_absolute():
+                        pending_path = self.cwd / pending_path
+                    pending_path = pending_path.resolve()
+                except (OSError, RuntimeError, ValueError):
+                    pending_path = None
+                if pending_path is not None and any(_within(pending_path, root) for root in roots):
+                    journal_file(pending_path)
+            backup_name = str(checkpoint.get("backup") or "")
+            if backup_name and Path(backup_name).name == backup_name:
+                backup_path = self.checkpoint_dir / backup_name
+                try:
+                    if backup_path.is_file():
+                        backup_journal[backup_path] = backup_path.read_bytes()
+                except OSError:
+                    pass
+        for rel in (*restore, *remove):
+            target_path = _safe_relative_path(self.cwd, rel)
+            if target_path is not None:
+                journal_file(target_path)
+
         if pending:
             results = self.undo(count=len(pending), force=force, allowed_roots=allowed_roots)
             result["files"] = results
@@ -318,8 +622,54 @@ class Session:
                     (row.get("reason") or "file skipped" for row in results if row.get("action") == "skipped"),
                     "could not restore all files",
                 )
+                rollback()
+                result["files"] = []
                 result["reason"] = skipped
                 return result
+        if restore or remove:
+            snapshot_index = int(target.get("snapshot_index"))
+            folder = self._snapshot_path(snapshot_index)
+            meta = self._load_snapshot(snapshot_index)
+            for rel in restore:
+                target_path = _safe_relative_path(self.cwd, rel)
+                if target_path is None:
+                    rollback()
+                    result["files"] = []
+                    result["reason"] = f"unsafe snapshot path: {rel}"
+                    return result
+                item = (meta.get("files") or {}).get(rel) or {}
+                backup = folder / str(item.get("backup") or "")
+                try:
+                    target_path.parent.mkdir(parents=True, exist_ok=True)
+                    target_path.write_bytes(backup.read_bytes())
+                except OSError as exc:
+                    rollback()
+                    result["files"] = []
+                    result["reason"] = f"could not restore {rel}: {exc}"
+                    return result
+                result["files"].append({"path": rel, "action": "restored", "reason": ""})
+            for rel in remove:
+                target_path = _safe_relative_path(self.cwd, rel)
+                if target_path is None:
+                    rollback()
+                    result["files"] = []
+                    result["reason"] = f"unsafe snapshot path: {rel}"
+                    return result
+                try:
+                    if target_path.is_file() and not target_path.is_symlink():
+                        target_path.unlink()
+                        result["files"].append({"path": rel, "action": "removed", "reason": ""})
+                except OSError as exc:
+                    rollback()
+                    result["files"] = []
+                    result["reason"] = f"could not remove {rel}: {exc}"
+                    return result
+        for turn in self.turns[position:]:
+            try:
+                snapshot_index = int(turn.get("snapshot_index"))
+            except (TypeError, ValueError):
+                continue
+            shutil.rmtree(self._snapshot_path(snapshot_index), ignore_errors=True)
         result["messages_removed"] = len(self.messages) - message_index
         del self.messages[message_index:]
         del self.turns[position:]
@@ -328,13 +678,52 @@ class Session:
         self.save()
         return result
 
+    def fork(self, count: int | None = None) -> "Session":
+        """Create a new session with a copy of this conversation.
+
+        With no count, all messages are copied. With count=n, only messages
+        before the start of the n-th most recent turn are copied (same count
+        meaning as /rewind). The new session starts with no checkpoints,
+        grants, or turn history, so it cannot change files from the old run.
+        """
+        if count is None:
+            messages = self.messages
+        else:
+            if count < 1:
+                raise SessionError("count must be at least 1")
+            if not self.turns:
+                raise SessionError("no recorded turns (turn history resets after /compact or /clear)")
+            if count > len(self.turns):
+                raise SessionError(f"only {len(self.turns)} recorded turn(s)")
+            target = self.turns[len(self.turns) - count]
+            try:
+                cut = int(target.get("message_index"))
+            except (TypeError, ValueError):
+                raise SessionError("turn history is corrupt") from None
+            if not 0 <= cut <= len(self.messages):
+                raise SessionError("turn history does not match this session")
+            messages = self.messages[:cut]
+        if not messages:
+            raise SessionError("nothing to fork")
+        forked = Session.create(
+            self.cwd,
+            str(self.data.get("provider") or ""),
+            str(self.data.get("model") or ""),
+        )
+        title = str(self.data.get("title") or "session").strip() or "session"
+        forked.data["title"] = (title[:60] + " (fork)")[:72]
+        forked.data["messages"] = copy.deepcopy(messages)
+        forked.data["forked_from"] = self.id
+        forked.save()
+        return forked
+
     # ---- checkpoints ----------------------------------------------------------
 
     @property
     def checkpoint_dir(self) -> Path:
         return self.cwd / ".heads" / "checkpoints" / self.id
 
-    def begin_checkpoint(self, path: Path, tool: str) -> dict[str, Any]:
+    def begin_checkpoint(self, path: Path, tool: str, group: str | None = None) -> dict[str, Any]:
         """Snapshot a file's exact bytes before a mutating tool touches it."""
         self.checkpoint_dir.mkdir(parents=True, exist_ok=True)
         if os.name != "nt":
@@ -368,6 +757,8 @@ class Session:
             "after_sha256": None,
             "created_at": iso_now(),
         }
+        if group:
+            checkpoint["group"] = group
         self.checkpoints.append(checkpoint)
         self.save()
         return checkpoint
@@ -395,90 +786,113 @@ class Session:
             except OSError:
                 continue
         results: list[dict[str, str]] = []
-        for _ in range(max(1, count)):
-            if not self.checkpoints:
-                break
-            checkpoint = self.checkpoints[-1]
-            display = str(checkpoint.get("display") or checkpoint.get("path") or "?")
-            raw_path = checkpoint.get("path")
-            try:
-                path = Path(str(raw_path))
-            except (TypeError, ValueError):
-                self.checkpoints.pop()
-                results.append({"path": display, "action": "skipped", "reason": "invalid checkpoint path"})
-                continue
-            if not path.is_absolute():
-                path = self.cwd / path
-            try:
-                resolved = path.resolve()
-            except (OSError, RuntimeError):
-                self.checkpoints.pop()
-                results.append({"path": display, "action": "skipped", "reason": "checkpoint path cannot be resolved"})
-                continue
-            if not any(_within(resolved, root) for root in roots):
-                self.checkpoints.pop()
-                results.append(
-                    {"path": display, "action": "skipped", "reason": "checkpoint path is outside the workspace"}
-                )
-                continue
-            # A loaded session could contain a forged checkpoint aimed at
-            # version-control or harness state. Real checkpoints never target
-            # these directories, so reject them rather than delete config.
-            relative_parts: tuple[str, ...] = ()
-            for root in roots:
-                try:
-                    relative_parts = resolved.relative_to(root).parts
+        batches = 0
+        stopped = False
+        while batches < max(1, count) and self.checkpoints and not stopped:
+            batches += 1
+            group = self.checkpoints[-1].get("group")
+            is_group = bool(group)
+            while self.checkpoints and not stopped:
+                if is_group and self.checkpoints[-1].get("group") != group:
                     break
-                except ValueError:
-                    continue
-            if any(part.lower() in (".git", ".heads") for part in relative_parts):
-                self.checkpoints.pop()
-                results.append(
-                    {"path": display, "action": "skipped", "reason": "checkpoint path is protected"}
-                )
-                continue
-            current_exists = resolved.exists()
-            current_hash = _hash_bytes(resolved.read_bytes()) if current_exists and resolved.is_file() else None
-            expected = checkpoint.get("after_sha256")
-            changed_since = bool(expected and current_exists and current_hash != expected)
-            if changed_since and not force:
-                results.append(
-                    {
-                        "path": display,
-                        "action": "skipped",
-                        "reason": "file changed after this checkpoint (use --force to overwrite)",
-                    }
-                )
-                break
-            if checkpoint.get("existed"):
-                backup_name = str(checkpoint.get("backup") or "")
-                if not backup_name or Path(backup_name).name != backup_name:
-                    self.checkpoints.pop()
-                    results.append({"path": display, "action": "skipped", "reason": "invalid backup name"})
-                    continue
-                backup_path = self.checkpoint_dir / backup_name
+                checkpoint = self.checkpoints[-1]
+                display = str(checkpoint.get("display") or checkpoint.get("path") or "?")
+                raw_path = checkpoint.get("path")
                 try:
-                    backup = backup_path.resolve()
+                    path = Path(str(raw_path))
+                except (TypeError, ValueError):
+                    self.checkpoints.pop()
+                    results.append({"path": display, "action": "skipped", "reason": "invalid checkpoint path"})
+                    if not is_group:
+                        break
+                    continue
+                if not path.is_absolute():
+                    path = self.cwd / path
+                try:
+                    resolved = path.resolve()
                 except (OSError, RuntimeError):
                     self.checkpoints.pop()
-                    results.append({"path": display, "action": "skipped", "reason": "invalid backup path"})
-                    continue
-                if not _within(backup, self.checkpoint_dir.resolve()) or not backup.is_file():
-                    results.append({"path": display, "action": "skipped", "reason": "backup missing"})
-                    break
-                resolved.parent.mkdir(parents=True, exist_ok=True)
-                resolved.write_bytes(backup.read_bytes())
-                backup.unlink(missing_ok=True)
-                action = "restored"
-            else:
-                if resolved.exists():
-                    if not resolved.is_file():
-                        results.append({"path": display, "action": "skipped", "reason": "path is not a regular file"})
+                    results.append({"path": display, "action": "skipped", "reason": "checkpoint path cannot be resolved"})
+                    if not is_group:
                         break
-                    resolved.unlink()
-                action = "removed"
-            self.checkpoints.pop()
-            results.append({"path": display, "action": action, "reason": ""})
+                    continue
+                if not any(_within(resolved, root) for root in roots):
+                    self.checkpoints.pop()
+                    results.append(
+                        {"path": display, "action": "skipped", "reason": "checkpoint path is outside the workspace"}
+                    )
+                    if not is_group:
+                        break
+                    continue
+                # A loaded session could contain a forged checkpoint aimed at
+                # version-control or harness state. Real checkpoints never target
+                # these directories, so reject them rather than delete config.
+                relative_parts: tuple[str, ...] = ()
+                for root in roots:
+                    try:
+                        relative_parts = resolved.relative_to(root).parts
+                        break
+                    except ValueError:
+                        continue
+                if any(part.lower() in (".git", ".heads") for part in relative_parts):
+                    self.checkpoints.pop()
+                    results.append(
+                        {"path": display, "action": "skipped", "reason": "checkpoint path is protected"}
+                    )
+                    if not is_group:
+                        break
+                    continue
+                current_exists = resolved.exists()
+                current_hash = _hash_bytes(resolved.read_bytes()) if current_exists and resolved.is_file() else None
+                expected = checkpoint.get("after_sha256")
+                changed_since = bool(expected and current_exists and current_hash != expected)
+                if changed_since and not force:
+                    results.append(
+                        {
+                            "path": display,
+                            "action": "skipped",
+                            "reason": "file changed after this checkpoint (use --force to overwrite)",
+                        }
+                    )
+                    stopped = True
+                    break
+                if checkpoint.get("existed"):
+                    backup_name = str(checkpoint.get("backup") or "")
+                    if not backup_name or Path(backup_name).name != backup_name:
+                        self.checkpoints.pop()
+                        results.append({"path": display, "action": "skipped", "reason": "invalid backup name"})
+                        if not is_group:
+                            break
+                        continue
+                    backup_path = self.checkpoint_dir / backup_name
+                    try:
+                        backup = backup_path.resolve()
+                    except (OSError, RuntimeError):
+                        self.checkpoints.pop()
+                        results.append({"path": display, "action": "skipped", "reason": "invalid backup path"})
+                        if not is_group:
+                            break
+                        continue
+                    if not _within(backup, self.checkpoint_dir.resolve()) or not backup.is_file():
+                        results.append({"path": display, "action": "skipped", "reason": "backup missing"})
+                        stopped = True
+                        break
+                    resolved.parent.mkdir(parents=True, exist_ok=True)
+                    resolved.write_bytes(backup.read_bytes())
+                    backup.unlink(missing_ok=True)
+                    action = "restored"
+                else:
+                    if resolved.exists():
+                        if not resolved.is_file():
+                            results.append({"path": display, "action": "skipped", "reason": "path is not a regular file"})
+                            stopped = True
+                            break
+                        resolved.unlink()
+                    action = "removed"
+                self.checkpoints.pop()
+                results.append({"path": display, "action": action, "reason": ""})
+                if not is_group:
+                    break
         self.save()
         return results
 

@@ -47,6 +47,11 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--cwd", help="workspace directory (default: current directory)")
     parser.add_argument("--config", help="extra config file layered on top of user/project config")
     parser.add_argument(
+        "--trust-project",
+        action="store_true",
+        help="trust .heads/config.json in this repository (enables hooks, MCP, provider settings, and looser rules)",
+    )
+    parser.add_argument(
         "--provider",
         help=(
             "provider name (openai, anthropic, grok, openrouter, groq, google, "
@@ -57,6 +62,11 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--base-url", help="provider base URL override")
     parser.add_argument("--tool-protocol", choices=["native", "prompted"], help="native tool calls or prompted text protocol")
     parser.add_argument("--mode", choices=list(VALID_MODES), help="permission mode")
+    parser.add_argument(
+        "--sandbox",
+        choices=["off", "bwrap", "sandbox-exec", "docker"],
+        help="run shell commands inside an OS sandbox backend",
+    )
     mode_group = parser.add_mutually_exclusive_group()
     mode_group.add_argument("--yolo", action="store_true", help="auto-approve tools (dangerous command patterns still blocked)")
     mode_group.add_argument("--accept-edits", action="store_true", help="auto-approve file edits, still ask for shell")
@@ -74,7 +84,22 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--list-models", action="store_true", help="list models from the configured endpoint and exit")
     parser.add_argument("--print-config", action="store_true", help="print effective config (secrets redacted) and exit")
     parser.add_argument("--doctor", action="store_true", help="check the local setup and exit")
+    parser.add_argument(
+        "--live",
+        action="store_true",
+        help="with --doctor, run one small live provider request (uses tokens)",
+    )
+    parser.add_argument(
+        "--allowed-tools",
+        action="append",
+        metavar="RULE",
+        default=[],
+        help=("add a permission allow rule for this run, for example 'Bash(git status:*)' or 'Edit(src/**)' "
+              "(repeatable; deny rules still win)"),
+    )
     parser.add_argument("--max-turns", type=int, help="maximum model/tool steps per prompt")
+    parser.add_argument("--max-cost", type=float, metavar="USD", help="stop the session after this estimated USD cost (needs prices config)")
+    parser.add_argument("--max-tokens", type=int, metavar="N", help="stop the session after N total input+output tokens")
     parser.add_argument("--quiet", action="store_true", help="suppress tool progress in headless mode")
     parser.add_argument("--no-color", action="store_true", help="disable ANSI color")
     parser.add_argument("--version", action="version", version=f"heads {__version__}")
@@ -177,7 +202,9 @@ def _headless(
             "error": result.error,
         }
         if stream_json:
-            payload = {"type": "result", **payload}
+            from .stream_protocol import SCHEMA_VERSION
+
+            payload = {"schema_version": SCHEMA_VERSION, "type": "result", **payload}
         sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
         sys.stdout.flush()
     if result.interrupted:
@@ -188,8 +215,17 @@ def _headless(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if raw and raw[0] == "sessions":
+        from .session_cli import run_sessions
+
+        return run_sessions(raw[1:])
+    if raw and raw[0] == "replay":
+        from .replay import run_replay_command
+
+        return run_replay_command(raw[1:])
     parser = _parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(raw)
     if args.json or args.stream_json:
         args.print_mode = True
     cwd = Path(args.cwd).expanduser().resolve() if args.cwd else Path.cwd().resolve()
@@ -198,16 +234,42 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     config_file = Path(args.config) if args.config else None
     try:
-        config = Config.load(cwd=cwd, config_path=config_file)
+        config = Config.load(cwd=cwd, config_path=config_file, trust_project=bool(args.trust_project))
         config.mode = _mode_from_args(args, config)
         if args.max_turns is not None:
             if args.max_turns < 1:
                 raise ConfigError("--max-turns must be at least 1")
             config.raw.setdefault("agent", {})["max_turns"] = args.max_turns
+        if args.max_cost is not None:
+            if args.max_cost < 0:
+                raise ConfigError("--max-cost must be >= 0")
+            config.raw.setdefault("agent", {})["max_cost"] = args.max_cost
+        if args.max_tokens is not None:
+            if args.max_tokens < 0:
+                raise ConfigError("--max-tokens must be >= 0")
+            config.raw.setdefault("agent", {})["max_total_tokens"] = args.max_tokens
         if args.no_color:
             config.raw.setdefault("ui", {})["color"] = False
+        if args.sandbox:
+            config.raw.setdefault("shell", {})["sandbox"] = args.sandbox
+            if args.sandbox == "docker" and not str(config.shell.get("sandbox_image") or "").strip():
+                raise ConfigError("shell.sandbox_image must not be empty when shell.sandbox is docker")
+        if args.allowed_tools:
+            permissions = config.raw.setdefault("permissions", {})
+            rules = permissions.setdefault("rules", {})
+            allow = rules.setdefault("allow", [])
+            if not isinstance(allow, list):
+                raise ConfigError("permissions.rules.allow must be an array of rule strings")
+            for rule in args.allowed_tools:
+                text = str(rule or "").strip()
+                if text and text not in allow:
+                    allow.append(text)
     except ConfigError as exc:
         print(f"heads: {exc}", file=sys.stderr)
+        return 2
+
+    if args.live and not args.doctor:
+        print("heads: --live only works with --doctor", file=sys.stderr)
         return 2
 
     try:
@@ -219,7 +281,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.doctor:
         from .doctor import format_checks, run_doctor
 
-        report = run_doctor(config, provider)
+        report = run_doctor(config, provider, live=bool(args.live))
         if args.json or args.stream_json:
             print(json.dumps(report, indent=2, ensure_ascii=False))
         else:
@@ -247,11 +309,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             ]
         payload = {
             "loaded_files": config.loaded_files,
+            "config_warnings": config.warnings,
             "provider": provider.settings.name,
             "model": provider.settings.model,
             "base_url": provider.settings.base_url,
             "tool_protocol": provider.settings.tool_protocol,
             "mode": config.mode,
+            "project_trusted": config.project_trusted,
             "api_key_present": bool(config.api_key(provider.settings)),
             "routing": {
                 "enabled": config.routing_config().get("enabled", True) is not False,

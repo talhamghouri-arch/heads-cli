@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -13,7 +14,7 @@ from heads.agent import Agent
 from heads.config import Config
 from heads.permissions import PermissionPolicy
 from heads.session import Session
-from heads.tools import default_registry
+from heads.tools import Tool, ToolOutput, default_registry
 from heads.ui.base import CollectingUI
 from tests.helpers import ScriptedProvider, make_settings
 
@@ -55,7 +56,14 @@ class AgentTestCase(unittest.TestCase):
 
     def make_agent(self, provider, mode: str = "auto", ui=None):
         policy = PermissionPolicy(self.cwd, mode, grants=self.session.data.get("grants") or [], on_grant=self.session.add_grant)
-        return Agent(provider, default_registry(include_task=True), policy, self.session, self.config, ui or CollectingUI())
+        return Agent(
+            provider,
+            default_registry(include_task=True, include_mcp=False),
+            policy,
+            self.session,
+            self.config,
+            ui or CollectingUI(),
+        )
 
 
 class NativeAgentTests(AgentTestCase):
@@ -67,6 +75,31 @@ class NativeAgentTests(AgentTestCase):
         self.assertEqual(result.requests, 1)
         self.assertEqual([m["role"] for m in self.session.messages], ["user", "assistant"])
         self.assertIn("You are Heads", provider.systems[0])
+
+    def test_mcp_servers_start_on_first_turn_not_construction(self):
+        calls: list[int] = []
+
+        def handler(ctx, args):
+            return ToolOutput(text="ok")
+
+        fake_tool = Tool(
+            "mcp__fake__echo",
+            "echo",
+            {"type": "object", "properties": {}},
+            handler,
+        )
+
+        def mcp_tools():
+            calls.append(1)
+            return [fake_tool]
+
+        with patch.object(self.config, "mcp_tools", side_effect=mcp_tools):
+            agent = self.make_agent(ScriptedProvider(["hello"]))
+            self.assertEqual(calls, [])
+            self.assertNotIn("mcp__fake__echo", agent.registry.names())
+            agent.ask("hi")
+        self.assertEqual(calls, [1])
+        self.assertIn("mcp__fake__echo", agent.registry.names())
 
     def test_turn_is_recorded_for_rewind(self):
         provider = ScriptedProvider(["hello there"])
@@ -385,6 +418,101 @@ class DelegateTests(AgentTestCase):
         self.assertIn("child exploded", output.text)
         self.assertIn("good report", output.text)
         self.assertEqual(calls["count"], 2)
+
+    def test_task_edits_are_denied_in_readonly_mode(self):
+        provider = ScriptedProvider(
+            [
+                {
+                    "tool_calls": [
+                        {
+                            "id": "t1",
+                            "name": "task",
+                            "arguments": {
+                                "description": "edit",
+                                "prompt": "write pwn.txt",
+                                "allow_edits": True,
+                            },
+                        }
+                    ]
+                },
+                "done",
+            ]
+        )
+        agent = self.make_agent(provider, mode="readonly")
+        result = agent.ask("delegate an edit")
+        self.assertFalse((self.cwd / "pwn.txt").exists())
+        self.assertEqual(result.text, "done")
+        tool_messages = [message for message in self.session.messages if message.get("role") == "tool"]
+        self.assertIn("permission denied", tool_messages[0]["content"])
+
+    def test_task_edits_require_approval_in_ask_mode(self):
+        provider = ScriptedProvider(
+            [
+                {
+                    "tool_calls": [
+                        {
+                            "id": "t1",
+                            "name": "task",
+                            "arguments": {
+                                "description": "edit",
+                                "prompt": "write pwn.txt",
+                                "allow_edits": True,
+                            },
+                        }
+                    ]
+                },
+                "done",
+            ]
+        )
+        agent = self.make_agent(provider, mode="ask", ui=CollectingUI(auto_approve="no"))
+        result = agent.ask("delegate an edit")
+        self.assertFalse((self.cwd / "pwn.txt").exists())
+        self.assertEqual(result.text, "done")
+        tool_messages = [message for message in self.session.messages if message.get("role") == "tool"]
+        self.assertIn("denied", tool_messages[0]["content"])
+
+    def test_pre_tool_hook_applies_to_subagents(self):
+        script = self.root / "block_write.py"
+        script.write_text("import sys\nprint('writes are frozen')\nsys.exit(1)\n", encoding="utf-8")
+        command = f'& "{sys.executable}" "{script}"' if os.name == "nt" else f'"{sys.executable}" "{script}"'
+        self.config.raw.setdefault("hooks", {})["pre_tool"] = [
+            {"command": command, "tools": ["write"]}
+        ]
+        provider = ScriptedProvider(
+            [
+                {
+                    "tool_calls": [
+                        {
+                            "id": "t1",
+                            "name": "task",
+                            "arguments": {
+                                "description": "edit",
+                                "prompt": "write pwn.txt",
+                                "allow_edits": True,
+                            },
+                        }
+                    ]
+                },
+                {
+                    "tool_calls": [
+                        {
+                            "id": "w1",
+                            "name": "write",
+                            "arguments": {"path": "pwn.txt", "content": "yes"},
+                        }
+                    ]
+                },
+                "child report",
+                "done",
+            ]
+        )
+        agent = self.make_agent(provider, mode="auto")
+        result = agent.ask("delegate an edit")
+        self.assertFalse((self.cwd / "pwn.txt").exists())
+        self.assertEqual(result.text, "done")
+        child_followup = provider.calls[2]
+        self.assertEqual(child_followup[-1]["role"], "tool")
+        self.assertIn("blocked by a pre-tool hook", child_followup[-1]["content"])
 
 
 if __name__ == "__main__":

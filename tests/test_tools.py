@@ -158,6 +158,58 @@ class FileToolTests(ToolTestCase):
         listing = self.run_tool("list_dir", path=".")
         self.assertNotIn("link.txt", listing.text)
 
+    def test_delete_checkpoints_and_can_be_undone(self):
+        target = self.cwd / "remove.txt"
+        target.write_text("keep me\n", encoding="utf-8")
+        preview_title, preview_detail = self.registry.get("delete").preview(
+            self.ctx, {"path": "remove.txt"}
+        )
+        self.assertIn("Delete remove.txt", preview_title)
+        self.assertIn("-keep me", preview_detail)
+        result = self.run_tool("delete", path="remove.txt")
+        self.assertFalse(result.is_error, result.text)
+        self.assertFalse(target.exists())
+        undone = self.session.undo()
+        self.assertEqual(undone[0]["action"], "restored")
+        self.assertEqual(target.read_text(encoding="utf-8"), "keep me\n")
+
+    def test_move_checkpoints_and_can_be_undone(self):
+        source = self.cwd / "old.txt"
+        destination = self.cwd / "sub" / "new.txt"
+        source.write_text("payload", encoding="utf-8")
+        result = self.run_tool("move", path="old.txt", destination="sub/new.txt")
+        self.assertFalse(result.is_error, result.text)
+        self.assertFalse(source.exists())
+        self.assertEqual(destination.read_text(encoding="utf-8"), "payload")
+        self.assertEqual(self.session.undo()[0]["action"], "removed")
+        self.assertTrue(source.exists())
+        self.assertFalse(destination.exists())
+
+    def test_move_refuses_existing_destination_and_outside_paths(self):
+        (self.cwd / "a.txt").write_text("a", encoding="utf-8")
+        (self.cwd / "b.txt").write_text("b", encoding="utf-8")
+        result = self.run_tool("move", path="a.txt", destination="b.txt")
+        self.assertTrue(result.is_error)
+        self.assertIn("destination exists", result.text)
+        self.assertEqual((self.cwd / "a.txt").read_text(encoding="utf-8"), "a")
+        result = self.run_tool("move", path="a.txt", destination="../escape.txt")
+        self.assertTrue(result.is_error)
+        self.assertIn("outside the workspace", result.text)
+        self.assertTrue((self.cwd / "a.txt").exists())
+
+    def test_delete_refuses_directories_and_readonly_mode(self):
+        (self.cwd / "folder").mkdir()
+        result = self.run_tool("delete", path="folder")
+        self.assertTrue(result.is_error)
+        target = self.cwd / "note.txt"
+        target.write_text("x", encoding="utf-8")
+        readonly = PermissionPolicy(self.cwd, "readonly")
+        ctx = ToolContext(self.cwd, self.config, self.session, readonly)
+        result = self.registry.run("delete", {"path": "note.txt"}, ctx)
+        self.assertTrue(result.is_error)
+        self.assertIn("permission denied", result.text)
+        self.assertTrue(target.exists())
+
     def test_initially_denied_write_cannot_bypass_via_registry(self):
         readonly = PermissionPolicy(self.cwd, "readonly")
         ctx = ToolContext(self.cwd, self.config, self.session, readonly)

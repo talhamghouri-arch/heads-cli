@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import json
 import os
@@ -86,6 +87,31 @@ def atomic_write_text(path: Path, text: str) -> None:
         raise
 
 
+def clean_subprocess_env(
+    deny_patterns: list[str] | tuple[str, ...] = (),
+    extra: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Build a child environment with secret-looking names removed."""
+    patterns = [str(pattern).lower() for pattern in deny_patterns]
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not any(fnmatch.fnmatch(key.lower(), pattern) for pattern in patterns)
+    }
+    env.update(
+        {
+            "PAGER": "cat",
+            "GIT_PAGER": "cat",
+            "GIT_TERMINAL_PROMPT": "0",
+            "NO_COLOR": "1",
+            "PYTHONIOENCODING": "utf-8",
+        }
+    )
+    if extra:
+        env.update(extra)
+    return env
+
+
 def restrict_file(path: Path) -> None:
     """Best-effort: limit a sensitive file to the current user.
 
@@ -128,6 +154,48 @@ def estimate_tokens(text: str) -> int:
     if not text:
         return 0
     return max(1, (len(text) + 3) // 4)
+
+
+_PRIVATE_KEY_RE = re.compile(
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"
+)
+_TOKEN_RES = (
+    # Vendor prefixes come before the generic sk- form.
+    re.compile(r"\bsk-ant-[A-Za-z0-9_-]{8,}"),
+    re.compile(r"\bsk-or-v1-[A-Za-z0-9_-]{8,}"),
+    re.compile(r"\bsk-proj-[A-Za-z0-9_-]{8,}"),
+    re.compile(r"\bsk-[A-Za-z0-9]{20,}"),
+    re.compile(r"\bgsk_[A-Za-z0-9]{16,}"),
+    re.compile(r"\bxai-[A-Za-z0-9]{8,}"),
+    re.compile(r"\bnvapi-[A-Za-z0-9_-]{8,}"),
+    re.compile(r"\btgp_v1_[A-Za-z0-9_-]{8,}"),
+    re.compile(r"\bfw_[A-Za-z0-9]{8,}"),
+    re.compile(r"\bpplx-[A-Za-z0-9]{8,}"),
+    re.compile(r"\bcsk-[A-Za-z0-9]{8,}"),
+    re.compile(r"\bAIza[0-9A-Za-z_-]{30,}"),
+    re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"),
+    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"),
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]{12,}"),
+)
+_SECRET_PAIR_RE = re.compile(
+    r"(?i)\b(api[_-]?key|token|secret|password|passwd)\b(\s*[:=]\s*['\"]?)([A-Za-z0-9._~+/=-]{8,})"
+)
+
+
+def redact_secrets(text: str) -> str:
+    """Replace credential-looking values with a marker.
+
+    Machine output (``--stream-json``, ``--json``) is copied into CI logs and
+    tickets. A model that reads a `.env` file or prints a token must not turn
+    that log into a credential leak. This is a pattern filter, not a guarantee.
+    """
+    if not isinstance(text, str) or not text:
+        return text
+    value = _PRIVATE_KEY_RE.sub("[redacted private key]", text)
+    for pattern in _TOKEN_RES:
+        value = pattern.sub("[redacted]", value)
+    return _SECRET_PAIR_RE.sub(lambda match: f"{match.group(1)}{match.group(2)}[redacted]", value)
 
 
 def strip_ansi(text: str) -> str:

@@ -34,6 +34,10 @@ class UI:
         """Return the user's answer to a question. Non-interactive UIs return ''."""
         return ""
 
+    def request_choice(self, prompt: str, options: list[str], default: int = 0) -> int | None:
+        """Return the chosen option index, or None when no choice is made."""
+        return None
+
     def tool_result(self, name: str, output: ToolOutput) -> None:
         pass
 

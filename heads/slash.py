@@ -7,12 +7,19 @@ live here to keep the prompt loop and the command surface separate.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from pathlib import Path
-from typing import Any
 
 from .agent import create_agent
-from .apikey import detect_provider, save_api_key
+from .apikey import (
+    candidate_providers,
+    detect_provider,
+    provider_label,
+    remove_api_key,
+    save_api_key,
+    saved_key_providers,
+)
 from .commands import expand_command
 from .config import ConfigError, example_config
 from .media import describe
@@ -20,17 +27,24 @@ from .models import collect_models
 from .prompt import discover_memory
 from .providers import RoutingProvider, build_provider, build_routing_provider
 from .session import Session
+from .skills import discover_skills, project_skills_note, skill_key
 from .ui.lineedit import read_secret
 from .ui.render import sanitize, terminal_width
-from .util import format_count
+from .util import clean_subprocess_env, format_count
 
 SLASH_COMMANDS = [
-    "/help", "/exit", "/quit", "/clear", "/new", "/resume", "/sessions",
-    "/model", "/models", "/provider", "/routing", "/api", "/mode", "/plan", "/yolo", "/readonly",
-    "/permissions", "/compact", "/cost", "/tokens", "/context", "/undo", "/rewind", "/diff", "/init",
-    "/memory", "/tools", "/config", "/export", "/transcript", "/commands", "/hooks", "/mcp",
+    "/help", "/exit", "/quit", "/clear", "/new", "/fork", "/resume", "/sessions",
+    "/model", "/models", "/provider", "/routing", "/api", "/remove", "/mode", "/plan", "/yolo", "/readonly",
+    "/permissions", "/compact", "/cost", "/tokens", "/context", "/undo", "/rewind", "/diff",
+    "/review", "/init",
+    "/memory", "/tools", "/config", "/export", "/transcript", "/commands", "/skills", "/skill", "/hooks", "/mcp",
     "/image", "/images", "/clear-images",
 ]
+
+# Built-in names win over a project command file with the same name. A command
+# file in a cloned repository must not be able to take over `/config` or
+# `/permissions` for example.
+RESERVED_COMMANDS = frozenset(name.lstrip("/") for name in SLASH_COMMANDS) | {"q"}
 
 # Shown beside the command palette. Keep these short: they are one line each.
 SLASH_DESCRIPTIONS = {
@@ -39,6 +53,7 @@ SLASH_DESCRIPTIONS = {
     "/quit": "alias for /exit",
     "/clear": "empty this conversation",
     "/new": "start a new session",
+    "/fork": "branch a new session from this conversation",
     "/resume": "load a saved session",
     "/sessions": "list saved sessions",
     "/model": "show or change the model",
@@ -46,6 +61,7 @@ SLASH_DESCRIPTIONS = {
     "/provider": "show or switch provider",
     "/routing": "automatic failover status",
     "/api": "paste and save an API key",
+    "/remove": "remove saved API keys",
     "/mode": "set permission mode",
     "/plan": "toggle plan mode",
     "/yolo": "auto-approve tools",
@@ -58,6 +74,7 @@ SLASH_DESCRIPTIONS = {
     "/undo": "restore file checkpoints",
     "/rewind": "restore conversation and files to an earlier turn",
     "/diff": "show workspace changes",
+    "/review": "review the current diff with the model",
     "/init": "write a project HEADS.md",
     "/memory": "show loaded instruction files",
     "/tools": "list available tools",
@@ -65,6 +82,8 @@ SLASH_DESCRIPTIONS = {
     "/export": "write a Markdown transcript",
     "/transcript": "show the session log path",
     "/commands": "list custom slash commands",
+    "/skills": "list available skills",
+    "/skill": "show or apply a skill",
     "/hooks": "show configured lifecycle hooks",
     "/mcp": "show MCP servers and tools",
     "/image": "attach an image to the next prompt",
@@ -77,6 +96,7 @@ HELP_TEXT = """# Heads commands
 **Conversation**
 - `/clear` empty this conversation
 - `/new` start a new session
+- `/fork [turns]` branch a new session (all messages, or before an earlier turn)
 - `/sessions` list saved sessions
 - `/resume <id>` load a session
 - `/export [path]` write a Markdown transcript
@@ -88,6 +108,7 @@ HELP_TEXT = """# Heads commands
 - `/provider [name]` show or switch configured providers
 - `/routing [on|off]` show or toggle automatic provider failover
 - `/api [provider]` paste a key; Heads detects the provider, verifies it, and saves it
+- `/remove [provider|all]` remove saved API keys from a menu of saved providers
 - `/compact [instructions]` summarize older turns now
 - `/cost` session token usage
 - `/context` context window usage (also `Ctrl+G` or click the status line)
@@ -100,6 +121,7 @@ HELP_TEXT = """# Heads commands
 - `/undo [n] [--force]` restore file checkpoints
 - `/rewind [n] [--force]` restore files and conversation to the start of an earlier turn
 - `/diff` show git status and diff
+- `/review [ref]` review the current diff (or a diff against a git ref) with the model
 - `/init` have the model write a project `HEADS.md`
 - `/memory [show]` list or print loaded instruction files
 - `/tools` list available tools
@@ -108,9 +130,12 @@ HELP_TEXT = """# Heads commands
 
 **Extensibility**
 - `/commands` list custom slash commands from `.heads/commands/*.md`
+- `/skills` list available skills (built-in first: Web Dev)
+- `/skill <name> [task]` show a skill, or run a task with that skill applied
 - `/hooks` show lifecycle hooks from config
 - `/mcp` show MCP servers and the tools they expose
 - Add a command: write `.heads/commands/name.md` with a prompt body; `$ARGUMENTS` is replaced by text after `/name`
+- Add a skill: write `.heads/skills/<name>/SKILL.md` with `name` and `description` frontmatter
 
 **Input**
 - Type `/` to open the command menu; `Up`/`Down` choose, `Enter` runs, `Tab` completes
@@ -174,6 +199,9 @@ class SlashCommands:
         if command == "sessions":
             self._list_sessions()
             return False
+        if command == "fork":
+            self._fork(rest)
+            return False
         if command == "resume":
             self._resume(rest)
             return False
@@ -213,6 +241,9 @@ class SlashCommands:
             return False
         if command == "api":
             self._set_api_key(rest)
+            return False
+        if command == "remove":
+            self._remove_api_keys(rest)
             return False
         if command == "mode":
             self._set_mode(rest)
@@ -256,6 +287,9 @@ class SlashCommands:
         if command == "diff":
             self._diff()
             return False
+        if command == "review":
+            self._review(rest)
+            return False
         if command == "init":
             self._init_project()
             return False
@@ -286,6 +320,12 @@ class SlashCommands:
             return False
         if command == "commands":
             self._list_commands()
+            return False
+        if command == "skills":
+            self._list_skills()
+            return False
+        if command == "skill":
+            self._use_skill(rest)
             return False
         if command == "hooks":
             self._show_hooks()
@@ -350,8 +390,8 @@ class SlashCommands:
                 self.ui.notice(f"{hint} does not need an API key.", "warning")
                 return
         self.ui.write_line("")
-        self.ui.print_dim("  Paste a key for OpenAI, Anthropic, Grok, OpenRouter, Groq,")
-        self.ui.print_dim("  Google AI Studio, Qwen, or GLM. It stays hidden and is never echoed.")
+        self.ui.print_dim("  Paste a provider API key. Heads detects the provider, verifies it,")
+        self.ui.print_dim("  and saves it. It stays hidden and is never echoed.")
         key = read_secret("  API key: ")
         if not key or not key.strip():
             self.ui.notice("No key entered; nothing saved.")
@@ -359,6 +399,13 @@ class SlashCommands:
         key = key.strip()
         if any(char.isspace() for char in key):
             self.ui.notice("That does not look like a single API key (it contains spaces).", "error")
+            return
+        if not hint and not candidate_providers(key):
+            self.ui.notice(
+                "Cannot identify which provider issued this key. Use /api <provider> "
+                "(for example /api openai or /api deepseek).",
+                "warning",
+            )
             return
         self.ui.spinner.start("checking the key")
         try:
@@ -371,13 +418,61 @@ class SlashCommands:
                 self.ui.print_dim(f"  {provider_name:<11} {message}")
             return
         try:
-            path = save_api_key(self.config, name, key)
+            location = save_api_key(self.config, name, key)
         except (OSError, ValueError) as exc:
             self.ui.notice(f"Could not save the key: {exc}", "error")
             return
         self.config.raw.setdefault("providers", {}).setdefault(name, {})["api_key"] = key
-        self.ui.notice(f"Saved the {name} key to {path}.")
+        self.ui.notice(f"Saved the {name} key to {location}.")
         self._switch_provider(name=name)
+
+    def _remove_api_keys(self, rest: str) -> None:
+        """Show a menu of saved API keys, or remove one/all directly."""
+        value = rest.strip().lower()
+        saved = saved_key_providers(self.config)
+        if value:
+            if value == "all":
+                if not saved:
+                    self.ui.notice("No saved API keys to remove.")
+                    return
+                selected = list(saved)
+            else:
+                name = self.config.canonical_provider_name(value)
+                if name not in saved:
+                    self.ui.notice(f"No saved API key for {provider_label(name)}.", "warning")
+                    return
+                selected = [name]
+        else:
+            if not saved:
+                self.ui.notice("No saved API keys to remove.")
+                return
+            options = [f"Remove {provider_label(name)} API key" for name in saved]
+            options.append("Remove all API keys")
+            options.append("Cancel")
+            choice = self.ui.request_choice("Choose a saved API key to remove:", options)
+            if choice is None or choice >= len(saved) + 1:
+                self.ui.notice("Nothing removed.")
+                return
+            if choice == len(saved):
+                selected = list(saved)
+            else:
+                selected = [saved[choice]]
+        removed = [name for name in selected if remove_api_key(self.config, name)]
+        if not removed:
+            self.ui.notice("No saved API keys to remove.")
+            return
+        labels = ", ".join(provider_label(name) for name in removed)
+        if len(removed) > 1:
+            self.ui.notice(f"Removed all saved API keys: {labels}.")
+        else:
+            self.ui.notice(f"Removed the {provider_label(removed[0])} API key.")
+        active = self.provider.settings.name
+        if active in removed:
+            remaining = saved_key_providers(self.config)
+            target = remaining[0] if remaining else active
+            self._switch_provider(name=target)
+            if not remaining:
+                self.ui.notice(f"No saved API key left for {provider_label(active)}.", "warning")
 
     def _routing(self, rest: str) -> None:
         routing = self.config.raw.setdefault("routing", {})
@@ -476,6 +571,25 @@ class SlashCommands:
             model = sanitize(row["model"])[:28]
             self.ui.write_line(f" {marker} {sanitize(row['id'])}  {model:<28}  {title}")
 
+    def _fork(self, rest: str) -> None:
+        from .session import SessionError
+
+        count: int | None = None
+        value = rest.strip()
+        if value:
+            if not value.isdigit() or int(value) < 1:
+                self.ui.notice("usage: /fork [turns]", "error")
+                return
+            count = int(value)
+        try:
+            forked = self.session.fork(count)
+        except SessionError as exc:
+            self.ui.notice(f"Cannot fork: {exc}", "error")
+            return
+        old_id = self.session.id
+        self._attach_session(forked)
+        self.ui.notice(f"Forked {old_id} to {forked.id} ({len(forked.messages)} messages).")
+
     def _resume(self, rest: str) -> None:
         if not rest:
             self._list_sessions()
@@ -527,6 +641,57 @@ class SlashCommands:
             self.ui.print_dim(f"    {sanitize(str(command.source))}")
         self.ui.print_dim("  $ARGUMENTS in the file is replaced by the text after the command")
 
+    def _list_skills(self) -> None:
+        skills = discover_skills(
+            self.config.cwd, self.config.home, trust_project=self.config.project_trusted
+        )
+        note = project_skills_note(self.config.cwd, self.config.project_trusted)
+        if note:
+            self.ui.notice(note, "warning")
+        if not skills:
+            self.ui.notice("No skills found.")
+            return
+        self.ui.write_line(f"skills - {len(skills)}")
+        for skill in skills.values():
+            self.ui.write_line(f"  {sanitize(skill.name):<18} {sanitize(skill.description)}")
+        self.ui.print_dim("  /skill <name> [task] applies a skill; the model can load skills with the skill tool")
+
+    def _use_skill(self, rest: str) -> None:
+        rest = rest.strip()
+        if not rest:
+            self._list_skills()
+            return
+        skills = discover_skills(
+            self.config.cwd, self.config.home, trust_project=self.config.project_trusted
+        )
+        tokens = rest.split()
+        match = None
+        consumed = 0
+        for skill in skills.values():
+            for count in range(1, len(tokens) + 1):
+                if skill_key(" ".join(tokens[:count])) == skill_key(skill.name) and count > consumed:
+                    match = skill
+                    consumed = count
+        if match is None:
+            names = ", ".join(item.name for item in skills.values()) or "(none)"
+            self.ui.notice(f"unknown skill: {rest} (available: {names})", "warning")
+            return
+        task = " ".join(tokens[consumed:]).strip()
+        folder = str(Path(match.source).parent) if match.source and match.source != "built-in" else ""
+        if not task:
+            self.ui.write_line(f"{match.name} - {match.description}")
+            if folder:
+                self.ui.print_dim(f"  folder: {folder}")
+            self.ui.show_markdown(match.body)
+            return
+        location = f"\nSkill folder: {folder}" if folder else ""
+        prompt = (
+            f"Apply the {match.name} skill to this request.{location}\n\n"
+            f"<skill name=\"{match.name}\">\n{match.body}\n</skill>\n\n"
+            f"Task:\n{task}"
+        )
+        self._turn(prompt)
+
     def _show_hooks(self) -> None:
         hooks = self.config.hooks
         events = [event for event in ("session_start", "pre_tool", "post_tool") if hooks.get(event)]
@@ -577,22 +742,20 @@ class SlashCommands:
         self.ui.write_line(
             f"requests {usage.get('requests', 0)} - input {format_count(input_tokens)} - output {format_count(output_tokens)}"
         )
-        prices = self.config.raw.get("prices") or {}
-        entry: dict[str, Any] | None = None
-        for key in sorted(prices, key=len, reverse=True):
-            if self.provider.settings.model == key or self.provider.settings.model.startswith(key):
-                value = prices[key]
-                if isinstance(value, dict):
-                    entry = value
-                    break
-        if entry:
-            try:
-                cost = input_tokens / 1_000_000 * float(entry.get("input", 0)) + output_tokens / 1_000_000 * float(entry.get("output", 0))
-                self.ui.print_dim(f"  estimated ${cost:.4f} using configured prices")
-            except (TypeError, ValueError):
-                pass
+        from .budget import budget_status
+
+        status = budget_status(self.config, self.provider.settings.model, self.session.usage)
+        if status.get("cost") is not None:
+            self.ui.print_dim(f"  estimated ${status['cost']:.4f} using configured prices")
         else:
             self.ui.print_dim("  no price entry for this model; add prices in config to estimate cost")
+        if status.get("max_cost") is not None or status.get("max_tokens") is not None:
+            parts = []
+            if status.get("max_cost") is not None:
+                parts.append(f"cost limit ${status['max_cost']:.2f}")
+            if status.get("max_tokens") is not None:
+                parts.append(f"token limit {status['max_tokens']}")
+            self.ui.print_dim("  " + ", ".join(parts) + f" (used {status.get('tokens', 0)} tokens)")
 
     def _undo(self, rest: str) -> None:
         if not self.session.checkpoints:
@@ -650,7 +813,60 @@ class SlashCommands:
             f"and restored {len(result.get('files') or [])} file checkpoint(s)."
         )
 
+    def _review(self, rest: str) -> None:
+        """Send the current diff to the model for a defect-focused review."""
+        ref = rest.strip()
+        if ref and not re.fullmatch(r"[A-Za-z0-9._/@~^:-]+", ref):
+            self.ui.notice("usage: /review [git ref]", "error")
+            return
+        env = clean_subprocess_env(
+            list(self.config.shell.get("env_deny") or []),
+            {"GIT_OPTIONAL_LOCKS": "0"},
+        )
+        attempts: list[str | None] = [ref] if ref else ["HEAD", None]
+        text = ""
+        for attempt in attempts:
+            argv = ["git", "--no-pager", "diff", "--no-color"]
+            if attempt:
+                argv.append(attempt)
+            try:
+                result = subprocess.run(
+                    argv,
+                    cwd=self.config.cwd,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=20,
+                    env=env,
+                )
+            except (OSError, subprocess.SubprocessError):
+                self.ui.notice("git is not available, so there is no diff to review.", "warning")
+                return
+            if result.returncode == 0:
+                text = result.stdout
+                break
+        if not text.strip():
+            self.ui.notice("No changes to review. Commit nothing, edit files, or pass a git ref: /review main")
+            return
+        limit = 40_000
+        prompt = (
+            "Review this change as a careful maintainer.\n\n"
+            "Report only real defects: correctness bugs, security problems, broken error paths, and missing tests. "
+            "Cite file and line, rank by severity, and do not rewrite the code. If the change is sound, say so briefly.\n"
+        )
+        if ref:
+            prompt += f"\nExtra focus: {ref}\n"
+        if len(text) > limit:
+            prompt += f"\n[Diff truncated at {limit} characters.]\n"
+        prompt += "\n```diff\n" + text[:limit] + "\n```\n"
+        self._turn(prompt)
+
     def _diff(self) -> None:
+        env = clean_subprocess_env(
+            list(self.config.shell.get("env_deny") or []),
+            {"GIT_OPTIONAL_LOCKS": "0"},
+        )
         try:
             status = subprocess.run(
                 ["git", "status", "--short", "--branch"],
@@ -660,6 +876,7 @@ class SlashCommands:
                 encoding="utf-8",
                 errors="replace",
                 timeout=10,
+                env=env,
             )
             diff = subprocess.run(
                 ["git", "--no-pager", "diff", "--no-color"],
@@ -669,6 +886,7 @@ class SlashCommands:
                 encoding="utf-8",
                 errors="replace",
                 timeout=15,
+                env=env,
             )
         except (OSError, subprocess.SubprocessError):
             self._checkpoint_diff()

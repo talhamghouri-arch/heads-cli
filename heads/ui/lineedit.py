@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from ..util import char_width, display_width
+from ..util import atomic_write_text, char_width, display_width, restrict_file
 from .render import terminal_width
 
 IS_WINDOWS = os.name == "nt"
@@ -379,8 +379,8 @@ def load_history(path: Path) -> list[str]:
 
 def save_history(path: Path, history: list[str]) -> None:
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(history[-300:], ensure_ascii=False, indent=0), encoding="utf-8")
+        atomic_write_text(path, json.dumps(history[-300:], ensure_ascii=False, indent=0))
+        restrict_file(path)
     except OSError:
         pass
 

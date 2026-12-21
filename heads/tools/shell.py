@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
 from ..permissions import env_allowed
@@ -22,6 +23,111 @@ def _shell_argv(command: str) -> list[str]:
         return ["cmd.exe", "/d", "/s", "/c", command]
     shell = os.environ.get("SHELL") or shutil.which("bash") or shutil.which("sh") or "/bin/sh"
     return [shell, "-c", command]
+
+
+SANDBOX_BACKENDS = ("off", "bwrap", "sandbox-exec", "docker")
+SANDBOX_EXECUTABLES = {"bwrap": "bwrap", "sandbox-exec": "sandbox-exec", "docker": "docker"}
+
+
+def sandbox_backend(ctx: ToolContext) -> str:
+    value = str(ctx.config.shell.get("sandbox") or "off").strip().lower()
+    return value if value in SANDBOX_BACKENDS else "off"
+
+
+def sandbox_available(backend: str) -> bool:
+    executable = SANDBOX_EXECUTABLES.get(backend)
+    return True if executable is None else bool(shutil.which(executable))
+
+
+def sandbox_argv(
+    backend: str,
+    shell_argv: list[str],
+    workdir: Path,
+    workspace: Path,
+    image: str = "debian:stable-slim",
+    network: bool = False,
+    hide_home: bool = False,
+    home: Path | None = None,
+) -> list[str]:
+    """Wrap a shell command with the selected OS sandbox backend.
+
+    This function only builds argv; ``shell_tool`` checks that the backend
+    executable exists and fails closed when it does not.
+    """
+    if backend == "off":
+        return shell_argv
+    if backend == "bwrap":
+        argv = [
+            "bwrap",
+            "--ro-bind",
+            "/",
+            "/",
+            "--dev",
+            "/dev",
+            "--proc",
+            "/proc",
+            "--tmpfs",
+            "/tmp",
+        ]
+        # An empty tmpfs over the home directories hides saved keys and shell
+        # history from the command, without hiding the rest of the host. The
+        # workspace bind below still exposes a project that lives in home.
+        if hide_home:
+            homes: list[Path] = []
+            for candidate in (home, Path("/root")):
+                if candidate is None:
+                    continue
+                try:
+                    homes.append(candidate.expanduser())
+                except RuntimeError:
+                    continue
+            for candidate in homes:
+                path = str(candidate)
+                if path in ("", "/") or path.startswith(str(workdir)):
+                    continue
+                if not candidate.is_dir():
+                    continue
+                argv.extend(["--tmpfs", path])
+        argv.extend(["--bind", str(workdir), str(workdir), "--chdir", str(workdir), "--die-with-parent"])
+        if not network:
+            argv.append("--unshare-net")
+        return [*argv, "--", *shell_argv]
+    if backend == "sandbox-exec":
+        quoted = str(workdir).replace("\\", "\\\\").replace('"', '\\"')
+        profile = [
+            "(version 1)",
+            "(allow default)",
+            "(deny file-write*)",
+            f'(allow file-write* (subpath "{quoted}") (subpath "/private/tmp") (subpath "/tmp") (literal "/dev/null"))',
+        ]
+        if not network:
+            profile.append("(deny network*)")
+        return ["sandbox-exec", "-p", "\n".join(profile), *shell_argv]
+    if backend == "docker":
+        try:
+            relative = workdir.resolve().relative_to(workspace.resolve())
+        except ValueError:
+            raise ValueError("docker sandbox requires workdir inside the workspace") from None
+        container_dir = "/workspace" if relative == Path(".") else f"/workspace/{relative.as_posix()}"
+        argv = [
+            "docker",
+            "run",
+            "--rm",
+            "-i",
+            "-v",
+            f"{workspace}:/workspace",
+            "-w",
+            container_dir,
+        ]
+        if os.name != "nt":
+            try:
+                argv.extend(["--user", f"{os.getuid()}:{os.getgid()}"])
+            except AttributeError:
+                pass
+        if not network:
+            argv.extend(["--network", "none"])
+        return [*argv, str(image), *shell_argv]
+    raise ValueError(f"unknown sandbox backend: {backend}")
 
 
 def _kill_tree(process: subprocess.Popen) -> None:
@@ -146,7 +252,19 @@ def shell_tool(ctx: ToolContext, args: dict[str, Any]) -> ToolOutput:
         raise NotADirectoryError(f"workdir is not a directory: {args.get('workdir')}")
     timeout = float(args.get("timeout", ctx.config.shell.get("timeout", 120)))
     timeout = max(1.0, min(timeout, 600.0))
-    argv = _shell_argv(command)
+    backend = sandbox_backend(ctx)
+    if backend != "off" and not sandbox_available(backend):
+        raise ValueError(f"shell sandbox {backend!r} is enabled but its executable is not installed")
+    argv = sandbox_argv(
+        backend,
+        _shell_argv(command),
+        workdir,
+        ctx.cwd,
+        image=str(ctx.config.shell.get("sandbox_image") or "debian:stable-slim"),
+        network=bool(ctx.config.shell.get("sandbox_network", False)),
+        hide_home=bool(ctx.config.shell.get("sandbox_hide_home", False)),
+        home=ctx.config.home,
+    )
     kwargs: dict[str, Any] = {}
     if os.name == "nt":
         kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
@@ -271,7 +389,8 @@ SHELL_TOOLS = [
             "Run a shell command in the workspace and return combined stdout/stderr plus the exit code. "
             "The shell is PowerShell (pwsh) on Windows and $SHELL/bash on Unix. Each call starts fresh in the "
             "workspace (or the given workdir); cd does not persist. Use a generous timeout for builds/tests. "
-            "Never run interactive programs or commands that require a password."
+            "Never run interactive programs or commands that require a password. "
+            "An optional OS sandbox (shell.sandbox) can restrict files and network."
         ),
         parameters={
             "type": "object",

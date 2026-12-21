@@ -12,16 +12,60 @@ from __future__ import annotations
 import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import replace
-from pathlib import Path
 from typing import Callable
 
 from .config import Config, ConfigError
+from .credentials import delete_secret, load_secret, save_secret
 from .providers import build_provider
 from .providers.base import ProviderError
 from .util import ensure_parent, read_json, restrict_file, write_json
 
 # Order used when the key format does not identify a service.
-HOSTED_ORDER = ("openai", "anthropic", "grok", "openrouter", "groq", "google", "qwen", "glm")
+HOSTED_ORDER = (
+    "openai",
+    "anthropic",
+    "grok",
+    "openrouter",
+    "groq",
+    "google",
+    "qwen",
+    "glm",
+    "deepseek",
+    "mistral",
+    "together",
+    "fireworks",
+    "perplexity",
+    "cerebras",
+    "nvidia",
+    "moonshot",
+    "deepinfra",
+    "sambanova",
+)
+
+# Human-readable names used in /api, /remove, and the menu options.
+PROVIDER_LABELS = {
+    "openai": "OpenAI",
+    "anthropic": "Anthropic",
+    "grok": "Grok",
+    "openrouter": "OpenRouter",
+    "groq": "Groq",
+    "google": "Google AI Studio",
+    "qwen": "Qwen",
+    "glm": "GLM",
+    "deepseek": "DeepSeek",
+    "mistral": "Mistral",
+    "together": "Together AI",
+    "fireworks": "Fireworks AI",
+    "perplexity": "Perplexity",
+    "cerebras": "Cerebras",
+    "nvidia": "NVIDIA NIM",
+    "moonshot": "Moonshot (Kimi)",
+    "deepinfra": "DeepInfra",
+    "sambanova": "SambaNova",
+    "ollama": "Ollama",
+    "lmstudio": "LM Studio",
+    "llamacpp": "llama.cpp",
+}
 
 # Specific prefixes first: ``sk-or-`` and ``sk-ant-`` also start with ``sk-``.
 KEY_PREFIXES: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -29,7 +73,13 @@ KEY_PREFIXES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("openrouter", ("sk-or-v1-", "sk-or-")),
     ("groq", ("gsk_",)),
     ("grok", ("xai-",)),
-    ("google", ("AIza",)),
+    ("together", ("tgp_v1_",)),
+    ("fireworks", ("fw_",)),
+    ("perplexity", ("pplx-",)),
+    ("cerebras", ("csk-",)),
+    ("nvidia", ("nvapi-",)),
+    # AI Studio now issues auth keys with the ``AQ.`` prefix; older keys use ``AIza``.
+    ("google", ("AIza", "AQ.")),
     ("openai", ("sk-proj-", "sk-svcacct-", "sk-admin-")),
 )
 
@@ -44,12 +94,12 @@ def candidate_providers(key: str) -> list[str]:
         if value.startswith(prefixes):
             return [name]
     if value.startswith("sk-"):
-        # OpenAI and DashScope both issue bare ``sk-`` keys. There is no
-        # reliable way to tell them apart offline, so verify both.
-        return ["openai", "qwen"]
+        # OpenAI, DashScope, DeepSeek, and Moonshot issue bare ``sk-`` keys.
+        # Never broadcast one secret to every issuer; ask the user to name it.
+        return []
     if GLM_KEY_RE.match(value):
         return ["glm"]
-    return list(HOSTED_ORDER)
+    return []
 
 
 Probe = Callable[[Config, str, str, float], "tuple[bool, str]"]
@@ -81,7 +131,7 @@ def detect_provider(
     if len(available) == 1:
         results[available[0]] = probe(config, available[0], key, timeout)
     else:
-        with ThreadPoolExecutor(max_workers=min(4, len(available))) as pool:
+        with ThreadPoolExecutor(max_workers=min(8, len(available))) as pool:
             futures = {pool.submit(probe, config, name, key, timeout): name for name in available}
             for future in as_completed(futures):
                 name = futures[future]
@@ -102,9 +152,10 @@ def probe_provider(config: Config, name: str, key: str, timeout: float = 12.0) -
     settings = config.provider(name=name, inherit_model=False, inherit_base=False, inherit_key=False)
     settings = replace(settings, timeout=timeout, max_retries=0, max_tokens=1)
     provider = build_provider(settings, key)
-    if name == "openrouter":
-        # ``/models`` on OpenRouter is public, so a successful list would say
-        # nothing about the key. A one-token completion does.
+    if name in ("openrouter", "perplexity"):
+        # ``/models`` on OpenRouter is public (and Perplexity's lists another
+        # API's models), so a successful list would not prove the key works.
+        # A one-token completion does.
         try:
             provider.complete([{"role": "user", "content": "Say OK"}], [], "Reply with OK.")
         except ProviderError as exc:
@@ -117,9 +168,29 @@ def probe_provider(config: Config, name: str, key: str, timeout: float = 12.0) -
     return True, f"{len(models)} models" if models else "accepted"
 
 
-def save_api_key(config: Config, name: str, key: str) -> Path:
-    """Merge a credential into the user config and keep it owner-readable only."""
+def save_api_key(config: Config, name: str, key: str) -> str:
+    """Save a credential in the OS store, or fall back to the user config file.
+
+    Returns a printable location label. When the OS store accepts the key,
+    the user config is updated to remove any old plaintext key for that
+    provider while keeping all other settings.
+    """
+    value = key.strip()
+    stored = save_secret(config.home, name, value)
     path = config.user_path
+    if stored:
+        if path.exists():
+            try:
+                data = read_json(path)
+            except ValueError:
+                data = {}
+            providers = data.get("providers")
+            if isinstance(providers, dict) and isinstance(providers.get(name), dict):
+                providers[name].pop("api_key", None)
+                write_json(path, data)
+                restrict_file(path)
+        config.invalidate_credentials(name)
+        return stored
     data = read_json(path) if path.exists() else {}
     providers = data.get("providers")
     if not isinstance(providers, dict):
@@ -127,11 +198,107 @@ def save_api_key(config: Config, name: str, key: str) -> Path:
     entry = providers.get(name)
     if not isinstance(entry, dict):
         entry = providers[name] = {}
-    entry["api_key"] = key.strip()
+    entry["api_key"] = value
     ensure_parent(path)
     write_json(path, data)
     restrict_file(path)
-    return path
+    config.invalidate_credentials(name)
+    return str(path)
+
+
+def provider_label(name: str) -> str:
+    """Return the display name used in menus and notices."""
+    return PROVIDER_LABELS.get(name, name)
+
+
+def _saved_user_keys(config: Config) -> set[str]:
+    """Provider names with a literal key in the user config file."""
+    path = config.user_path
+    try:
+        data = read_json(path) if path.exists() else {}
+    except (OSError, ValueError):
+        return set()
+    providers = data.get("providers") if isinstance(data, dict) else None
+    names: set[str] = set()
+    if isinstance(providers, dict):
+        for name, entry in providers.items():
+            if not isinstance(entry, dict):
+                continue
+            if str(entry.get("api_key") or "").strip():
+                names.add(str(name))
+            keys = entry.get("api_keys")
+            if isinstance(keys, list) and any(str(item).strip() for item in keys if item is not None):
+                names.add(str(name))
+    return names
+
+
+def saved_key_providers(config: Config) -> list[str]:
+    """Providers that have a key saved by Heads, in catalog order.
+
+    Checks both the OS credential store and literal keys in the user config.
+    Environment variables are not listed because Heads cannot remove them.
+    """
+    providers = config.raw.get("providers")
+    if not isinstance(providers, dict):
+        return []
+    stored = _saved_user_keys(config)
+    found: list[str] = []
+    for name in providers:
+        if not isinstance(name, str) or name in found:
+            continue
+        if load_secret(config.home, name) or name in stored:
+            found.append(name)
+    return found
+
+
+def remove_api_key(config: Config, name: str) -> bool:
+    """Delete a saved key from the OS store and the user config.
+
+    Other provider settings such as model, base_url, and headers stay.
+    Returns True when at least one saved key was removed.
+    """
+    removed = False
+    if delete_secret(config.home, name):
+        removed = True
+    path = config.user_path
+    if path.exists():
+        try:
+            data = read_json(path)
+        except ValueError:
+            data = {}
+        if isinstance(data, dict):
+            providers = data.get("providers")
+            if isinstance(providers, dict) and isinstance(providers.get(name), dict):
+                entry = providers[name]
+                changed = False
+                for key in ("api_key", "api_keys"):
+                    if key in entry:
+                        entry.pop(key, None)
+                        changed = True
+                if changed:
+                    if not entry:
+                        providers.pop(name, None)
+                    ensure_parent(path)
+                    write_json(path, data)
+                    restrict_file(path)
+                    removed = True
+    entry = config.raw.get("providers")
+    if isinstance(entry, dict) and isinstance(entry.get(name), dict):
+        entry[name].pop("api_key", None)
+        entry[name].pop("api_keys", None)
+    config.invalidate_credentials(name)
+    return removed
+
+
+def remove_all_api_keys(config: Config) -> list[str]:
+    """Remove every saved key and return the provider names that changed."""
+    providers = config.raw.get("providers")
+    names = list(providers) if isinstance(providers, dict) else []
+    removed: list[str] = []
+    for name in names:
+        if remove_api_key(config, name):
+            removed.append(name)
+    return removed
 
 
 def _usable(config: Config, names: list[str]) -> list[str]:

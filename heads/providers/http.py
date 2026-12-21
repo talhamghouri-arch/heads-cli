@@ -143,6 +143,10 @@ def models_url(base_url: str) -> str:
     base = base_url.rstrip("/")
     if base.endswith("/models"):
         return base
+    if base.endswith("/chat/completions"):
+        # A base URL that names the chat endpoint (Perplexity) still has its
+        # model list one level up, at /v1/models.
+        base = base[: -len("/chat/completions")]
     if urlsplit(base).path.rstrip("/"):
         return base + "/models"
     return base + "/v1/models"

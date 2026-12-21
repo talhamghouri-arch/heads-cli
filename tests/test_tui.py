@@ -92,9 +92,10 @@ class ApiCommandTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmp:
                 app, home = self.build_app(tmp, server.base_url)
                 buffer = io.StringIO()
-                with mock.patch("heads.slash.read_secret", return_value="xai-test-key"):
-                    with contextlib.redirect_stdout(buffer):
-                        app._set_api_key("")
+                with mock.patch.dict(os.environ, {"HEADS_CREDENTIAL_STORE": "file"}):
+                    with mock.patch("heads.slash.read_secret", return_value="xai-test-key"):
+                        with contextlib.redirect_stdout(buffer):
+                            app._set_api_key("")
                 saved = json.loads((home / "config.json").read_text(encoding="utf-8"))
         self.assertEqual(saved["providers"]["grok"]["api_key"], "xai-test-key")
         self.assertEqual(app.provider.settings.name, "grok")
@@ -104,12 +105,25 @@ class ApiCommandTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app, home = self.build_app(tmp, "https://api.x.ai/v1")
             buffer = io.StringIO()
-            with mock.patch("heads.slash.read_secret", return_value="sk-bad"), mock.patch(
+            with mock.patch("heads.slash.read_secret", return_value="sk-ant-bad"), mock.patch(
                 "heads.slash.detect_provider", return_value=(None, [("openai", False, "401 invalid key")])
             ):
                 with contextlib.redirect_stdout(buffer):
                     app._set_api_key("")
         self.assertIn("No provider accepted", buffer.getvalue())
+        self.assertFalse((home / "config.json").exists())
+
+    def test_api_unknown_key_asks_for_an_explicit_provider(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app, home = self.build_app(tmp, "https://api.x.ai/v1")
+            buffer = io.StringIO()
+            with mock.patch("heads.slash.read_secret", return_value="plain-key-value"), mock.patch(
+                "heads.slash.detect_provider"
+            ) as detect:
+                with contextlib.redirect_stdout(buffer):
+                    app._set_api_key("")
+        detect.assert_not_called()
+        self.assertIn("Cannot identify which provider", buffer.getvalue())
         self.assertFalse((home / "config.json").exists())
 
     def test_api_rejects_keys_containing_spaces(self):
@@ -120,6 +134,111 @@ class ApiCommandTests(unittest.TestCase):
                 with contextlib.redirect_stdout(buffer):
                     app._set_api_key("")
         self.assertIn("does not look like a single API key", buffer.getvalue())
+
+
+class RemoveCommandTests(unittest.TestCase):
+    def build_app(self, tmp: str, providers: dict):
+        cwd = Path(tmp) / "work"
+        cwd.mkdir()
+        home = Path(tmp) / "home"
+        home.mkdir()
+        (home / "config.json").write_text(json.dumps({"providers": providers}), encoding="utf-8")
+        with mock.patch.dict(
+            os.environ,
+            {"HEADS_HOME": str(home), "HEADS_CREDENTIAL_STORE": "file"},
+            clear=True,
+        ):
+            config = Config.load(cwd)
+        config.raw["ui"]["color"] = False
+        session = Session.create(cwd, "openai", "gpt-4o-mini")
+        settings = make_settings(
+            name="openai",
+            model="gpt-4o-mini",
+            base_url="https://api.openai.com/v1",
+            api_key_env="OPENAI_API_KEY",
+        )
+        app = HeadsApp(config, session, ScriptedProvider([], settings))
+        app.ui.spinner = Spinner(False)
+        return app, home
+
+    SAVED = {
+        "openrouter": {"api_key": "sk-or-v1-x"},
+        "groq": {"api_key": "gsk_x"},
+        "google": {"api_key": "AIzaX"},
+    }
+
+    def test_remove_menu_lists_saved_keys_and_all_option(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app, _ = self.build_app(tmp, self.SAVED)
+            buffer = io.StringIO()
+            with mock.patch.object(app.ui, "request_choice", return_value=None) as choice:
+                with contextlib.redirect_stdout(buffer):
+                    app._slash("/remove")
+        prompt, options = choice.call_args[0]
+        self.assertIn("remove", prompt.lower())
+        self.assertEqual(
+            options,
+            [
+                "Remove OpenRouter API key",
+                "Remove Groq API key",
+                "Remove Google AI Studio API key",
+                "Remove all API keys",
+                "Cancel",
+            ],
+        )
+        self.assertIn("Nothing removed", buffer.getvalue())
+
+    def test_remove_menu_removes_the_selected_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app, home = self.build_app(tmp, self.SAVED)
+            buffer = io.StringIO()
+            with mock.patch.object(app.ui, "request_choice", return_value=1):
+                with contextlib.redirect_stdout(buffer):
+                    app._slash("/remove")
+            saved = json.loads((home / "config.json").read_text(encoding="utf-8"))
+        self.assertNotIn("groq", saved["providers"])
+        self.assertIn("openrouter", saved["providers"])
+        self.assertIn("google", saved["providers"])
+        self.assertIn("Removed the Groq API key", buffer.getvalue())
+
+    def test_remove_menu_all_option_removes_every_saved_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app, home = self.build_app(tmp, self.SAVED)
+            buffer = io.StringIO()
+            with mock.patch.object(app.ui, "request_choice", return_value=3):
+                with contextlib.redirect_stdout(buffer):
+                    app._slash("/remove")
+            saved = json.loads((home / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["providers"], {})
+        self.assertIn("Removed all saved API keys", buffer.getvalue())
+
+    def test_remove_cancel_option_changes_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app, home = self.build_app(tmp, self.SAVED)
+            with mock.patch.object(app.ui, "request_choice", return_value=4):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    app._slash("/remove")
+            saved = json.loads((home / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["providers"], self.SAVED)
+
+    def test_remove_named_provider_directly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app, home = self.build_app(tmp, self.SAVED)
+            with contextlib.redirect_stdout(io.StringIO()):
+                app._slash("/remove google")
+            saved = json.loads((home / "config.json").read_text(encoding="utf-8"))
+        self.assertNotIn("google", saved["providers"])
+        self.assertIn("groq", saved["providers"])
+
+    def test_remove_without_saved_keys_reports_nothing_to_remove(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app, _ = self.build_app(tmp, {})
+            buffer = io.StringIO()
+            with mock.patch.object(app.ui, "request_choice") as choice:
+                with contextlib.redirect_stdout(buffer):
+                    app._slash("/remove")
+        choice.assert_not_called()
+        self.assertIn("No saved API keys", buffer.getvalue())
 
 
 class ModelPickerTests(unittest.TestCase):
@@ -240,7 +359,7 @@ class CustomCommandDispatchTests(unittest.TestCase):
             cwd.mkdir()
             commands = cwd / ".heads" / "commands"
             commands.mkdir(parents=True)
-            (commands / "review.md").write_text(
+            (commands / "audit.md").write_text(
                 "---\ndescription: Review the diff\n---\nReview this change:\n$ARGUMENTS\n",
                 encoding="utf-8",
             )
@@ -257,10 +376,10 @@ class CustomCommandDispatchTests(unittest.TestCase):
             provider = ScriptedProvider(["looks good"], settings)
             app = HeadsApp(config, session, provider)
             app.ui.spinner = Spinner(False)
-            self.assertIn("review", app.custom_commands)
-            self.assertIn("/review", app.reader.commands)
+            self.assertIn("audit", app.custom_commands)
+            self.assertIn("/audit", app.reader.commands)
             with contextlib.redirect_stdout(io.StringIO()):
-                app._slash("/review src/app.py")
+                app._slash("/audit src/app.py")
             self.assertEqual(provider.calls[-1][-1]["content"], "Review this change:\nsrc/app.py")
 
 

@@ -7,7 +7,9 @@ import sys
 from typing import Any, TextIO
 
 from ..providers.base import Usage
+from ..stream_protocol import SCHEMA_VERSION
 from ..tools.base import ToolOutput
+from ..util import redact_secrets
 from .base import UI
 from .render import sanitize
 from .summary import tool_line
@@ -96,6 +98,17 @@ class PlainUI(UI):
             pass
 
 
+def _redact_value(value: Any) -> Any:
+    """Redact strings inside an event field, including nested arguments."""
+    if isinstance(value, str):
+        return redact_secrets(value)
+    if isinstance(value, dict):
+        return {key: _redact_value(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_redact_value(item) for item in value]
+    return value
+
+
 class JsonStreamUI(PlainUI):
     """Headless UI that writes newline-delimited JSON events to stdout."""
 
@@ -103,7 +116,11 @@ class JsonStreamUI(PlainUI):
         super().__init__(quiet=True, show_tools=False, stream=stream, err=err)
 
     def _emit(self, event: str, **fields: Any) -> None:
-        payload = {"type": event, **fields}
+        payload = {
+            "schema_version": SCHEMA_VERSION,
+            "type": event,
+            **{name: _redact_value(value) for name, value in fields.items()},
+        }
         try:
             self.stream.write(json.dumps(payload, ensure_ascii=False, default=str) + "\n")
             self.stream.flush()

@@ -59,6 +59,22 @@ class CliTests(unittest.TestCase):
         self.assertEqual(saved["model"], "fake-model")
         self.assertEqual([message["role"] for message in saved["messages"]], ["user", "assistant"])
 
+    def test_allowed_tools_flag_adds_a_rule(self):
+        code, out, err = self.run_cli(
+            [
+                "--cwd",
+                str(self.cwd),
+                "--allowed-tools",
+                "Bash(git status:*)",
+                "--print-config",
+                "--no-color",
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        rules = payload["config"]["permissions"]["rules"]["allow"]
+        self.assertIn("Bash(git status:*)", rules)
+
     def test_headless_json(self):
         with FakeOpenAIServer([text_chunks("json answer")]) as server:
             code, out, err = self.run_cli([*self.base_args(server), "--json", "-p", "hello"])

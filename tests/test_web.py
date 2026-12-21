@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import gzip
 import os
 import socket
 import tempfile
 import threading
 import unittest
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
@@ -112,6 +114,12 @@ class WebToolTests(unittest.TestCase):
         with patch.object(web_module.socket, "getaddrinfo", return_value=infos):
             with self.assertRaises(ValueError):
                 web_module._connect_checked("rebind.test", 80, 5, False)
+
+    def test_decompression_is_capped(self):
+        compressed = gzip.compress(b"x" * 100_000)
+        output, capped = web_module._inflate_limited(compressed, 16 + zlib.MAX_WBITS, 1000)
+        self.assertTrue(capped)
+        self.assertEqual(len(output), 1000)
 
     def test_web_can_be_disabled(self):
         self.config.raw["web"]["enabled"] = False

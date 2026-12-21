@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import subprocess
 import tempfile
 import time
 import unittest
@@ -25,6 +26,17 @@ PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk"
     "+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 )
+
+
+class SubprocessEnvTests(unittest.TestCase):
+    def test_secret_variables_are_removed(self):
+        from heads.util import clean_subprocess_env
+
+        with patch.dict(os.environ, {"HEADS_TEST_TOKEN": "secret", "HEADS_TEST_PLAIN": "ok"}, clear=False):
+            env = clean_subprocess_env(["*_TOKEN"])
+        self.assertNotIn("HEADS_TEST_TOKEN", env)
+        self.assertEqual(env.get("HEADS_TEST_PLAIN"), "ok")
+        self.assertEqual(env.get("GIT_TERMINAL_PROMPT"), "0")
 
 
 class ToolSetup(unittest.TestCase):
@@ -245,6 +257,13 @@ class BackgroundShellTests(ToolSetup):
         self.assertTrue(out.is_error)
         self.assertIn("no background job", out.text)
 
+    def test_sandbox_missing_fails_closed_for_background_shell(self):
+        self.config.raw["shell"]["sandbox"] = "bwrap"
+        with patch("heads.tools.shell.shutil.which", return_value=None):
+            out = self.registry.run("shell_background", {"command": "echo hi"}, self.ctx)
+        self.assertTrue(out.is_error)
+        self.assertIn("not installed", out.text)
+
 
 class DiagnosticsTests(ToolSetup):
     def test_reports_a_syntax_error(self):
@@ -263,6 +282,23 @@ class DiagnosticsTests(ToolSetup):
         out = self.registry.run("diagnostics", {"paths": ["notes.xyz"]}, self.ctx)
         self.assertIn("No checker", out.text)
 
+    def test_checker_environment_is_scrubbed(self):
+        os.environ["HEADS_TEST_TOKEN"] = "super-secret"
+        self.addCleanup(os.environ.pop, "HEADS_TEST_TOKEN", None)
+        self.write("good.py", "x = 1\n")
+        seen: dict[str, str] = {}
+
+        def fake_run(argv, **kwargs):
+            seen.update(kwargs.get("env") or {})
+            return subprocess.CompletedProcess(argv, 0, b"ok")
+
+        with patch("heads.tools.diagnostics.shutil.which", return_value="/fake/ruff"), patch(
+            "heads.tools.diagnostics.subprocess.run", side_effect=fake_run
+        ):
+            out = self.registry.run("diagnostics", {"paths": ["good.py"]}, self.ctx)
+        self.assertFalse(out.is_error, out.text)
+        self.assertNotIn("HEADS_TEST_TOKEN", seen)
+
 
 class RegistryAndPolicyTests(ToolSetup):
     def test_edit_subagents_get_edit_tools_but_not_shell(self):
@@ -275,7 +311,7 @@ class RegistryAndPolicyTests(ToolSetup):
     def test_read_only_subagents_can_view_images_but_not_write(self):
         names = set(read_only_registry(self.config).tools)
         self.assertIn("view_image", names)
-        self.assertIn("diagnostics", names)
+        self.assertNotIn("diagnostics", names)
         self.assertNotIn("write", names)
 
     def test_readonly_mode_allows_questions_and_denies_background_shell(self):

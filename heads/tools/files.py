@@ -6,6 +6,8 @@ import fnmatch
 import json
 import os
 import re
+import shutil
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -555,6 +557,93 @@ def list_dir_tool(ctx: ToolContext, args: dict[str, Any]) -> ToolOutput:
     )
 
 
+def delete_tool(ctx: ToolContext, args: dict[str, Any]) -> ToolOutput:
+    path = ctx.path(str(args.get("path") or ""))
+    if not path.exists():
+        raise FileNotFoundError(f"no such file: {args.get('path')}")
+    if path.is_dir():
+        raise IsADirectoryError(f"{args.get('path')} is a directory; delete only accepts files")
+    ctx.policy.validate_path(path)
+    rel = ctx.relative(path)
+    size = path.stat().st_size
+    checkpoint = ctx.session.begin_checkpoint(path, "delete")
+    try:
+        path.unlink()
+    finally:
+        ctx.session.finish_checkpoint(checkpoint, path)
+    return ToolOutput(
+        text=f"Deleted {rel} ({size} bytes). Use /undo to restore it.",
+        display=f"Delete {rel} ({size} bytes)",
+        data={"path": rel},
+    )
+
+
+def _preview_delete(ctx: ToolContext, args: dict[str, Any]) -> tuple[str, str]:
+    path = ctx.path(str(args.get("path") or ""))
+    if not path.exists():
+        return "Delete file", f"no such file: {args.get('path')}"
+    if path.is_dir():
+        return "Delete file", f"{args.get('path')} is a directory; delete only accepts files"
+    rel = ctx.relative(path)
+    size = path.stat().st_size
+    try:
+        before = read_text_raw(path, strict=True)
+    except (OSError, ValueError):
+        return f"Delete {rel}", f"{size} bytes (binary or unreadable as UTF-8)"
+    return f"Delete {rel}", unified_diff(before, "", rel)
+
+
+def move_tool(ctx: ToolContext, args: dict[str, Any]) -> ToolOutput:
+    source = ctx.path(str(args.get("path") or ""))
+    destination = ctx.path(str(args.get("destination") or ""))
+    ctx.policy.validate_path(source)
+    ctx.policy.validate_path(destination)
+    if not source.exists():
+        raise FileNotFoundError(f"no such file: {args.get('path')}")
+    if source.is_dir():
+        raise IsADirectoryError(f"{args.get('path')} is a directory; move only accepts files")
+    if destination.exists() and destination.is_dir():
+        raise IsADirectoryError(f"{args.get('destination')} is a directory; move only accepts files")
+    if source == destination:
+        raise ValueError("source and destination are the same file")
+    overwrite = bool(args.get("overwrite", False))
+    if destination.exists() and not overwrite:
+        raise FileExistsError(f"destination exists: {args.get('destination')} (set overwrite=true to replace it)")
+    source_rel = ctx.relative(source)
+    destination_rel = ctx.relative(destination)
+    size = source.stat().st_size
+    group = f"move-{uuid.uuid4().hex[:8]}"
+    source_checkpoint = ctx.session.begin_checkpoint(source, "move", group=group)
+    destination_checkpoint = ctx.session.begin_checkpoint(destination, "move", group=group)
+    try:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if destination.exists():
+            os.replace(source, destination)
+        else:
+            shutil.move(str(source), str(destination))
+    finally:
+        ctx.session.finish_checkpoint(source_checkpoint, source)
+        ctx.session.finish_checkpoint(destination_checkpoint, destination)
+    return ToolOutput(
+        text=f"Moved {source_rel} to {destination_rel} ({size} bytes). Use /undo to restore it.",
+        display=f"Move {source_rel} -> {destination_rel}",
+        data={"path": source_rel, "destination": destination_rel},
+    )
+
+
+def _preview_move(ctx: ToolContext, args: dict[str, Any]) -> tuple[str, str]:
+    source = ctx.path(str(args.get("path") or ""))
+    destination = ctx.path(str(args.get("destination") or ""))
+    source_rel = ctx.relative(source)
+    destination_rel = ctx.relative(destination)
+    note = ""
+    if source.exists() and source.is_file():
+        note += f"\nsize: {source.stat().st_size} bytes"
+    if destination.exists():
+        note += "\ndestination exists and will be replaced" if args.get("overwrite") else "\ndestination exists (refused without overwrite)"
+    return f"Move {source_rel} -> {destination_rel}", f"$ {source_rel} -> {destination_rel}{note}"
+
+
 TOOLS = [
     Tool(
         name="read",
@@ -638,6 +727,38 @@ TOOLS = [
         },
         handler=multi_edit_tool,
         preview_handler=_preview_multi_edit,
+    ),
+    Tool(
+        name="delete",
+        description=(
+            "Delete a single workspace file. The file is checkpointed so /undo and /rewind can restore it. "
+            "Use the shell only for directories or bulk deletes."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {"path": {"type": "string", "description": "Workspace-relative file path to delete"}},
+            "required": ["path"],
+        },
+        handler=delete_tool,
+        preview_handler=_preview_delete,
+    ),
+    Tool(
+        name="move",
+        description=(
+            "Move or rename a workspace file. The move is checkpointed so /undo and /rewind can restore it. "
+            "Refuses an existing destination unless overwrite=true."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Workspace-relative source file"},
+                "destination": {"type": "string", "description": "Workspace-relative destination file"},
+                "overwrite": {"type": "boolean", "description": "Replace an existing destination file (default false)"},
+            },
+            "required": ["path", "destination"],
+        },
+        handler=move_tool,
+        preview_handler=_preview_move,
     ),
     Tool(
         name="notebook_edit",

@@ -1,0 +1,11 @@
+{"schema_version": 1, "type": "request_start"}
+{"schema_version": 1, "type": "text_delta", "text": "I will read the file."}
+{"schema_version": 1, "type": "request_end", "text": "I will read the file."}
+{"schema_version": 1, "type": "tool_begin", "name": "read", "args": {"path": "README.md"}, "detail": ""}
+{"schema_version": 1, "type": "tool_delta", "name": "shell", "text": "line\n"}
+{"schema_version": 1, "type": "tool_result", "name": "read", "is_error": false, "display": "Read README.md (10 of 10 lines)", "text": "file body"}
+{"schema_version": 1, "type": "notice", "level": "warning", "text": "example warning"}
+{"schema_version": 1, "type": "approval_denied", "name": "shell", "reason": "shell commands require approval"}
+{"schema_version": 1, "type": "interrupted"}
+{"schema_version": 1, "type": "usage", "input_tokens": 120, "output_tokens": 12}
+{"schema_version": 1, "type": "result", "text": "Done.", "session_id": "20261217-120000-a1b2c3", "usage": {"input_tokens": 120, "output_tokens": 12, "session_input_tokens": 120, "session_output_tokens": 12}, "requests": 2, "tool_calls": 1, "duration": 1.23, "interrupted": false, "error": ""}

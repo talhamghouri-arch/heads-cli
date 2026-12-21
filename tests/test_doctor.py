@@ -69,6 +69,17 @@ class DoctorTests(unittest.TestCase):
         self.assertTrue(checks["provider"]["detail"].startswith("ollama/"))
         self.assertEqual(checks["credential"]["status"], "ok")
 
+    def test_doctor_reports_config_key_typos(self):
+        self.home.joinpath("config.json").write_text(
+            json.dumps({"agent": {"max_turn": 4}}), encoding="utf-8"
+        )
+        report = self.report()
+        checks = {check["name"]: check for check in report["checks"]}
+        self.assertEqual(checks["config keys"]["status"], "warn")
+        self.assertIn("agent.max_turn", checks["config keys"]["detail"])
+        self.assertIn("max_turns", checks["config keys"]["detail"])
+        self.assertTrue(report["ok"])
+
     def test_format_checks(self):
         lines = format_checks(
             [
@@ -78,6 +89,77 @@ class DoctorTests(unittest.TestCase):
         )
         self.assertIn("[ok] git: found", lines[0])
         self.assertIn("[FAIL] x: bad", lines[1])
+
+    def test_doctor_live_reports_success_without_exposing_key(self):
+        from tests.helpers import ScriptedProvider, make_settings
+
+        provider = ScriptedProvider(
+            [
+                {
+                    "content": "",
+                    "tool_calls": [{"name": "heads_ping", "arguments": {"value": "ok"}}],
+                }
+            ],
+            settings=make_settings(name="fake", model="fake-model"),
+        )
+        config = Config.load(self.cwd)
+        report = run_doctor(config, provider, live=True)
+        checks = {check["name"]: check for check in report["checks"]}
+        self.assertEqual(checks["live"]["status"], "ok", checks["live"])
+        self.assertIn("tool call ok", checks["live"]["detail"])
+        self.assertIn("replied in", checks["live"]["detail"])
+        self.assertNotIn("sk-", json.dumps(report))
+
+    def test_doctor_live_warns_when_model_skips_tool_and_fails_on_error(self):
+        from heads.providers.base import ProviderError
+        from tests.helpers import ScriptedProvider, make_settings
+
+        provider = ScriptedProvider(["just text"], settings=make_settings())
+        report = run_doctor(Config.load(self.cwd), provider, live=True)
+        checks = {check["name"]: check for check in report["checks"]}
+        self.assertEqual(checks["live"]["status"], "warn")
+        self.assertIn("did not call the test tool", checks["live"]["detail"])
+
+        class BrokenProvider(ScriptedProvider):
+            def complete(self, *args, **kwargs):
+                raise ProviderError("401 invalid key", status=401)
+
+        broken = BrokenProvider([], settings=make_settings())
+        report = run_doctor(Config.load(self.cwd), broken, live=True)
+        checks = {check["name"]: check for check in report["checks"]}
+        self.assertEqual(checks["live"]["status"], "fail")
+        self.assertIn("request failed", checks["live"]["detail"])
+        self.assertFalse(report["ok"])
+
+    def test_live_requires_doctor_flag(self):
+        out = io.StringIO()
+        err = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main(["--cwd", str(self.cwd), "--live"])
+        self.assertEqual(code, 2)
+        self.assertIn("--doctor", err.getvalue())
+
+    def test_cli_doctor_live_against_fake_endpoint(self):
+        from tests.helpers import FakeOpenAIServer, tool_chunks
+
+        with FakeOpenAIServer([tool_chunks("heads_ping", {"value": "ok"})]) as server:
+            out = io.StringIO()
+            err = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = main(
+                    [
+                        "--cwd",
+                        str(self.cwd),
+                        "--base-url",
+                        server.base_url,
+                        "-m",
+                        "fake-model",
+                        "--doctor",
+                        "--live",
+                    ]
+                )
+        self.assertEqual(code, 0, err.getvalue())
+        self.assertIn("[ok] live:", out.getvalue())
 
     def test_cli_doctor_text_and_json(self):
         out = io.StringIO()

@@ -25,22 +25,26 @@ READ_TOOLS = {
     "web_fetch",
     "web_search",
     "view_image",
-    "diagnostics",
     "ask_user",
     "shell_output",
+    "repo_map",
+    "skill",
 }
-EDIT_TOOLS = {"write", "edit", "multi_edit", "notebook_edit"}
+EDIT_TOOLS = {"write", "edit", "multi_edit", "notebook_edit", "delete", "move"}
 FILE_TOOLS = {
     "read",
     "write",
     "edit",
     "multi_edit",
     "notebook_edit",
+    "delete",
+    "move",
     "glob",
     "grep",
     "list_dir",
     "view_image",
     "diagnostics",
+    "repo_map",
 }
 MUTATING_TOOLS = {*EDIT_TOOLS, "shell", "shell_background", "shell_kill"}
 KNOWN_TOOLS = FILE_TOOLS | MUTATING_TOOLS | {
@@ -51,6 +55,7 @@ KNOWN_TOOLS = FILE_TOOLS | MUTATING_TOOLS | {
     "web_search",
     "ask_user",
     "shell_output",
+    "skill",
 }
 
 # Rule names use the familiar Tool(specifier) spelling; the canonical tool
@@ -65,15 +70,21 @@ TOOL_NAME_ALIASES = {
     "grep": "grep",
     "listdir": "list_dir",
     "list_dir": "list_dir",
+    "repomap": "repo_map",
+    "repo_map": "repo_map",
     "task": "task",
     "todowrite": "todo_write",
     "todo_write": "todo_write",
+    "delete": "delete",
+    "move": "move",
     "webfetch": "web_fetch",
     "web_fetch": "web_fetch",
     "websearch": "web_search",
     "web_search": "web_search",
     "open": "open",
     "launch": "open",
+    "skill": "skill",
+    "skills": "skill",
 }
 
 # Obviously destructive commands are blocked even in full-auto mode. These
@@ -81,7 +92,7 @@ TOOL_NAME_ALIASES = {
 # sandbox: an approved shell command still runs with the user's privileges.
 DANGEROUS_PATTERNS: list[tuple[str, str]] = [
     (
-        r"\brm\s+(?:-[a-zA-Z]*[rf][a-zA-Z]*\s+)+(?:/|~|\.\.?|\*|/\*)(?:\s|$)",
+        r"\brm\s+(?:-[a-zA-Z]*[rf][a-zA-Z]*\s+)+(?:/|~|\.\.?|\*|/\*|\$HOME|\$\{HOME\}|%USERPROFILE%|\$env:(?:USERPROFILE|HOME))(?:\s|$)",
         "recursive delete of a root, home, current, or wildcard path",
     ),
     (r"\b(mkfs|fdisk|diskpart)\b", "disk partitioning or formatting"),
@@ -93,9 +104,9 @@ DANGEROUS_PATTERNS: list[tuple[str, str]] = [
         r"\b(?:Remove-Item|rmdir|rd)\b[^\n]*(?:-Recurse|-r)\b[^\n]*(?:-Force|-f)\b[^\n]*(?:[A-Za-z]:\\|~|\$HOME|\$env:(?:USERPROFILE|HOME)|\*|\.\.?)(?:\s|$)",
         "recursive forced delete of a root, home, current, or wildcard path",
     ),
-    (r"\bgit\s+push\b[^\n]*--force(?!-with-lease)", "force push"),
-    (r"\bgit\s+clean\b[^\n]*-[a-zA-Z]*f", "destructive git clean"),
-    (r"\bgit\s+reset\s+--hard\b", "discarding working-tree changes with git reset --hard"),
+    (r"\bgit\b[^\n]*\bpush\b[^\n]*--force(?!-with-lease)", "force push"),
+    (r"\bgit\b[^\n]*\bclean\b[^\n]*-[a-zA-Z]*f", "destructive git clean"),
+    (r"\bgit\b[^\n]*\breset\s+--hard\b", "discarding working-tree changes with git reset --hard"),
     (r"\bfind\b[^\n]*\s-delete\b", "find -delete"),
     (
         r"\b(?:curl|wget)\b[^\n]*\|\s*(?:sudo\s+)?(?:ba|z|k|da)?sh\b",
@@ -118,24 +129,116 @@ DANGEROUS_PATTERNS: list[tuple[str, str]] = [
     (r"\bwipefs\b", "wipe filesystem signatures"),
 ]
 
-# Shell command separators. Rules are checked against every part so a deny
-# rule still matches the second command in ``cd . && git push``.
-_SHELL_SPLIT_RE = re.compile(r"\s*(?:&&|\|\||[;|\n\r&])\s*")
+# Shell substitution markers. Semicolons and pipes inside quotes are data, not
+# command separators, so segmenting uses a small quote-aware scanner.
 _SUBSTITUTION_RE = re.compile(r"`|\$\(")
+_WRAPPER_RE = re.compile(
+    r"^(?:sudo(?:\s+-\S+)*|doas|command|builtin|nohup|time|busybox|"
+    r"env(?:\s+[A-Za-z_][A-Za-z0-9_]*=\S*)*)\s+"
+)
 
 
 def shell_segments(command: str) -> list[str]:
-    """Split a shell command into its simple parts for rule matching."""
-    normalized = " ".join(str(command or "").replace("\r", "\n").split())
-    return [part.strip() for part in _SHELL_SPLIT_RE.split(normalized) if part.strip()]
+    """Split a shell command on unquoted separators for rule matching."""
+    text = str(command or "").replace("\r", "\n")
+    parts: list[str] = []
+    buffer: list[str] = []
+    quote: str | None = None
+    escaped = False
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if escaped:
+            buffer.append(char)
+            escaped = False
+            index += 1
+            continue
+        if char == "\\" and quote != "'":
+            buffer.append(char)
+            escaped = True
+            index += 1
+            continue
+        if quote:
+            buffer.append(char)
+            if char == quote:
+                quote = None
+            index += 1
+            continue
+        if char in ("'", '"'):
+            quote = char
+            buffer.append(char)
+            index += 1
+            continue
+        pair = text[index : index + 2]
+        if pair in ("&&", "||"):
+            parts.append("".join(buffer))
+            buffer = []
+            index += 2
+            continue
+        if char in ";|&\n":
+            parts.append("".join(buffer))
+            buffer = []
+            index += 1
+            continue
+        buffer.append(char)
+        index += 1
+    parts.append("".join(buffer))
+    return [part.strip() for part in parts if part.strip()]
+
+
+def _canonical_segment(segment: str) -> str:
+    """Strip simple wrappers and quotes before dangerous-pattern checks."""
+    text = " ".join(segment.strip().split()).lstrip("&").strip()
+    while True:
+        updated = _WRAPPER_RE.sub("", text, count=1).strip()
+        if updated == text:
+            break
+        text = updated
+    return text.replace('"', "").replace("'", "")
+
+
+def dangerous_command_reason(command: str) -> str:
+    """Return a block reason when any unquoted command part is dangerous."""
+    candidates = [" ".join(str(command or "").split())]
+    candidates.extend(_canonical_segment(part) for part in shell_segments(command))
+    for candidate in candidates:
+        for pattern, reason in DANGEROUS_PATTERNS:
+            if re.search(pattern, candidate, flags=re.IGNORECASE):
+                return reason
+    return ""
+
+
+def _shell_parse_error(command: str) -> str:
+    """Return a reason when the command structure cannot be read safely."""
+    text = str(command or "")
+    if "\x00" in text:
+        return "command contains a null byte"
+    quote: str | None = None
+    escaped = False
+    for char in text:
+        if escaped:
+            escaped = False
+            continue
+        if char == "\\" and quote != "'":
+            escaped = True
+            continue
+        if quote:
+            if char == quote:
+                quote = None
+            continue
+        if char in ("'", '"'):
+            quote = char
+    if quote:
+        return "unterminated quote"
+    return ""
 
 
 def is_simple_shell_command(command: str) -> bool:
     """True for one simple command with no chain, pipeline, redirect, or substitution."""
     text = str(command or "")
-    if not text.strip():
+    if not text.strip() or _shell_parse_error(text):
         return False
-    if _SHELL_SPLIT_RE.search(text) or _SUBSTITUTION_RE.search(text):
+    if len(shell_segments(text)) > 1 or _SUBSTITUTION_RE.search(text):
         return False
     if "<" in text or ">" in text:
         return False
@@ -228,6 +331,10 @@ class Rule:
                 elif candidate == spec:
                     return True
             return False
+        if tool == "move":
+            return self._path_matches(args.get("path") or args.get("workdir"), cwd) or self._path_matches(
+                args.get("destination"), cwd
+            )
         if tool in FILE_TOOLS:
             return self._path_matches(args.get("path") or args.get("workdir"), cwd)
         return True
@@ -326,18 +433,21 @@ class PermissionPolicy:
     def approve_call(self, tool: str, args: dict, persistent: bool = False) -> None:
         """Allow the location a tool asked for after the user approved it."""
         if tool in ("shell", "shell_background"):
-            raw = args.get("workdir")
+            raw_paths = [args.get("workdir")]
+        elif tool == "move":
+            raw_paths = [args.get("path"), args.get("destination")]
         elif tool in FILE_TOOLS:
-            raw = args.get("path")
+            raw_paths = [args.get("path")]
         else:
             return
-        resolved = self._unchecked_path(raw)
-        if resolved is None or any(_inside(resolved, root) for root in self._roots()):
-            return
-        if persistent:
-            self.approved_paths.append(resolved)
-        else:
-            self._temp_paths.append(resolved)
+        for raw in raw_paths:
+            resolved = self._unchecked_path(raw)
+            if resolved is None or any(_inside(resolved, root) for root in self._roots()):
+                continue
+            if persistent:
+                self.approved_paths.append(resolved)
+            else:
+                self._temp_paths.append(resolved)
 
     def clear_temp_paths(self) -> None:
         self._temp_paths.clear()
@@ -363,8 +473,14 @@ class PermissionPolicy:
         return resolved
 
     def grant_key(self, tool: str, args: dict) -> str:
+        if tool == "task":
+            return "tool:task:edits" if args.get("allow_edits") else "tool:task"
         if tool in ("multi_edit", "diagnostics"):
             return f"tool:{tool}"
+        if tool == "move":
+            source = self._unchecked_path(args.get("path"))
+            destination = self._unchecked_path(args.get("destination"))
+            return f"path:{source}->{destination}"
         if tool in FILE_TOOLS:
             try:
                 path = resolve_path(self.cwd, args.get("path"), self._roots())
@@ -406,6 +522,8 @@ class PermissionPolicy:
                 ]
             elif tool == "diagnostics":
                 raw_paths = list(args.get("paths") or []) or [None]
+            elif tool == "move":
+                raw_paths = [args.get("path"), args.get("destination")]
             elif tool in ("shell", "shell_background"):
                 raw_paths = [args.get("workdir")]
             elif tool == "open":
@@ -428,9 +546,12 @@ class PermissionPolicy:
                 return Decision("deny", "empty command", key)
             if len(command) > 20_000:
                 return Decision("deny", "command is unreasonably long", key)
-            for pattern, reason in DANGEROUS_PATTERNS:
-                if re.search(pattern, command, flags=re.IGNORECASE):
-                    return Decision("deny", f"blocked dangerous command ({reason})", key)
+            parse_error = _shell_parse_error(command)
+            if parse_error:
+                return Decision("deny", f"blocked shell command ({parse_error})", key)
+            reason = dangerous_command_reason(command)
+            if reason:
+                return Decision("deny", f"blocked dangerous command ({reason})", key)
 
         # Explicit deny rules are a hard boundary: they win over modes,
         # allowlists, and earlier session grants.
@@ -463,6 +584,19 @@ class PermissionPolicy:
             # outside the workspace, even in auto mode.
             return Decision("ask", "path is outside the workspace; approve to allow this location", key)
 
+        # A subagent that may edit files is not a read-only operation. It must
+        # follow the parent mode and never silently widen permissions.
+        if tool == "task" and bool(args.get("allow_edits")):
+            if self.mode in ("readonly", "plan"):
+                return Decision("deny", f"subagent edits are disabled in {self.mode} mode", key)
+            if (tool, key) in self.grants or (tool, f"tool:{tool}") in self.grants:
+                return Decision("allow", "approved earlier in this session", key)
+            if tool in self.allow or rule_allowed:
+                return Decision("allow", "allowed by configuration", key)
+            if self.mode == "auto":
+                return Decision("allow", "auto mode", key)
+            return Decision("ask", "subagents that change files require approval", key)
+
         if self.mode in ("readonly", "plan"):
             if tool in READ_TOOLS:
                 return Decision("allow", f"{self.mode} mode", key)
@@ -479,6 +613,12 @@ class PermissionPolicy:
 
         if rule_allowed:
             return Decision("allow", "allowed by permission rule", key)
+
+        # Opening a file, URL, or application hands control to another program,
+        # so it is never auto-approved. An explicit allow rule or an earlier
+        # grant still works, and the approval prompt shows the exact target.
+        if tool == "open":
+            return Decision("ask", "opening files, URLs, or applications requires approval", key)
 
         if self.mode == "auto":
             return Decision("allow", "auto mode", key)

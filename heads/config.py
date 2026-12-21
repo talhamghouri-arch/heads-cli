@@ -7,6 +7,7 @@ config, explicit --config file, environment variables, CLI arguments.
 from __future__ import annotations
 
 import copy
+import difflib
 import json
 import os
 from dataclasses import dataclass, field
@@ -37,6 +38,23 @@ PROVIDER_ALIASES = {
     "zhipu": "glm",
     "lm-studio": "lmstudio",
     "lm_studio": "lmstudio",
+    "deep-seek": "deepseek",
+    "mistralai": "mistral",
+    "mistral-ai": "mistral",
+    "together-ai": "together",
+    "togetherai": "together",
+    "together_ai": "together",
+    "fireworks-ai": "fireworks",
+    "fireworks_ai": "fireworks",
+    "pplx": "perplexity",
+    "nvidia-nim": "nvidia",
+    "nvidia_nim": "nvidia",
+    "nim": "nvidia",
+    "kimi": "moonshot",
+    "moonshot-ai": "moonshot",
+    "moonshotai": "moonshot",
+    "deep-infra": "deepinfra",
+    "samba-nova": "sambanova",
 }
 
 DEFAULT_MODELS = {
@@ -48,6 +66,16 @@ DEFAULT_MODELS = {
     "google": "gemini-2.5-flash",
     "qwen": "qwen3-coder-plus",
     "glm": "glm-4.6",
+    "deepseek": "deepseek-chat",
+    "mistral": "mistral-small-latest",
+    "together": "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+    "fireworks": "accounts/fireworks/models/llama-v3p3-70b-instruct",
+    "perplexity": "sonar",
+    "cerebras": "gpt-oss-120b",
+    "nvidia": "meta/llama-3.3-70b-instruct",
+    "moonshot": "kimi-k2-0711-preview",
+    "deepinfra": "meta-llama/Llama-3.3-70B-Instruct",
+    "sambanova": "Meta-Llama-3.3-70B-Instruct",
     "ollama": "qwen2.5-coder:7b",
     "lmstudio": "local-model",
     "llamacpp": "local-model",
@@ -56,6 +84,95 @@ DEFAULT_MODELS = {
 
 class ConfigError(Exception):
     pass
+
+
+# Keys accepted in configuration files. Unknown keys produce a warning with a
+# close-match suggestion so typos do not fail silently.
+PROVIDER_ENTRY_KEYS = (
+    "type",
+    "base_url",
+    "model",
+    "api_key",
+    "api_key_env",
+    "api_key_envs",
+    "api_keys",
+    "tool_protocol",
+    "headers",
+    "timeout",
+    "max_retries",
+    "context_window",
+    "max_tokens",
+    "max_tokens_field",
+    "temperature",
+    "stream_usage",
+    "prompt_cache",
+)
+SECTION_KEYS: dict[str, tuple[str, ...]] = {
+    "routing": ("enabled", "providers", "cooldown", "auth_cooldown", "max_attempts"),
+    "permissions": ("allow", "deny", "rules", "extra_paths", "protected"),
+    "shell": (
+        "timeout",
+        "max_output",
+        "env_deny",
+        "sandbox",
+        "sandbox_image",
+        "sandbox_network",
+        "sandbox_hide_home",
+    ),
+    "web": ("enabled", "fetch", "search", "timeout", "max_bytes", "max_chars", "allow_local"),
+    "hooks": ("session_start", "pre_tool", "post_tool"),
+    "mcp": ("servers", "timeout"),
+    "agent": (
+        "max_turns",
+        "compact_at",
+        "keep_recent_turns",
+        "subagent_turns",
+        "max_tool_output",
+        "parallel_tools",
+        "tool_concurrency",
+        "max_cost",
+        "max_total_tokens",
+    ),
+    "ui": ("color", "spinner", "show_usage", "banner", "logo", "mouse", "redraw"),
+}
+def _suggest(key: str, known: tuple[str, ...] | frozenset[str]) -> str:
+    matches = difflib.get_close_matches(str(key), sorted(known), n=1, cutoff=0.6)
+    return f" (did you mean {matches[0]!r}?)" if matches else ""
+
+
+def _config_warnings(data: dict[str, Any], source: str) -> list[str]:
+    """Return non-fatal warnings for unknown keys and likely typos in one layer."""
+    warnings: list[str] = []
+    if not isinstance(data, dict):
+        return warnings
+    for key, value in data.items():
+        if key not in TOP_LEVEL_KEYS:
+            warnings.append(f"{source}: unknown key {key!r}{_suggest(key, TOP_LEVEL_KEYS)}")
+            continue
+        if key in SECTION_KEYS and isinstance(value, dict):
+            known = SECTION_KEYS[key]
+            for child, child_value in value.items():
+                if child not in known:
+                    full = f"{key}.{child}"
+                    warnings.append(f"{source}: unknown key {full!r}{_suggest(child, known)}")
+                elif key == "permissions" and child == "rules" and isinstance(child_value, dict):
+                    for rule_key in child_value:
+                        if rule_key not in ("allow", "deny"):
+                            warnings.append(
+                                f"{source}: unknown key 'permissions.rules.{rule_key}'"
+                                f"{_suggest(str(rule_key), ('allow', 'deny'))}"
+                            )
+        elif key == "providers" and isinstance(value, dict):
+            for provider_name, entry in value.items():
+                if not isinstance(entry, dict):
+                    continue
+                for child in entry:
+                    if child not in PROVIDER_ENTRY_KEYS:
+                        full = f"providers.{provider_name}.{child}"
+                        warnings.append(
+                            f"{source}: unknown key {full!r}{_suggest(str(child), PROVIDER_ENTRY_KEYS)}"
+                        )
+    return warnings
 
 
 DEFAULTS: dict[str, Any] = {
@@ -131,6 +248,76 @@ DEFAULTS: dict[str, Any] = {
             "api_key_envs": ["ZAI_API_KEY", "ZHIPU_API_KEY", "GLM_API_KEY"],
             "tool_protocol": "native",
         },
+        "deepseek": {
+            "type": "openai",
+            "base_url": "https://api.deepseek.com/v1",
+            "api_key_env": "DEEPSEEK_API_KEY",
+            "api_key_envs": ["DEEPSEEK_API_KEY"],
+            "tool_protocol": "native",
+        },
+        "mistral": {
+            "type": "openai",
+            "base_url": "https://api.mistral.ai/v1",
+            "api_key_env": "MISTRAL_API_KEY",
+            "api_key_envs": ["MISTRAL_API_KEY"],
+            "tool_protocol": "native",
+        },
+        "together": {
+            "type": "openai",
+            "base_url": "https://api.together.xyz/v1",
+            "api_key_env": "TOGETHER_API_KEY",
+            "api_key_envs": ["TOGETHER_API_KEY", "TOGETHER_AI_API_KEY"],
+            "tool_protocol": "native",
+        },
+        "fireworks": {
+            "type": "openai",
+            "base_url": "https://api.fireworks.ai/inference/v1",
+            "api_key_env": "FIREWORKS_API_KEY",
+            "api_key_envs": ["FIREWORKS_API_KEY", "FIREWORKS_AI_API_KEY"],
+            "tool_protocol": "native",
+        },
+        "perplexity": {
+            "type": "openai",
+            "base_url": "https://api.perplexity.ai/chat/completions",
+            "api_key_env": "PERPLEXITY_API_KEY",
+            "api_key_envs": ["PERPLEXITY_API_KEY", "PERPLEXITYAI_API_KEY"],
+            "tool_protocol": "native",
+        },
+        "cerebras": {
+            "type": "openai",
+            "base_url": "https://api.cerebras.ai/v1",
+            "api_key_env": "CEREBRAS_API_KEY",
+            "api_key_envs": ["CEREBRAS_API_KEY"],
+            "tool_protocol": "native",
+        },
+        "nvidia": {
+            "type": "openai",
+            "base_url": "https://integrate.api.nvidia.com/v1",
+            "api_key_env": "NVIDIA_API_KEY",
+            "api_key_envs": ["NVIDIA_API_KEY", "NVIDIA_NIM_API_KEY"],
+            "tool_protocol": "native",
+        },
+        "moonshot": {
+            "type": "openai",
+            "base_url": "https://api.moonshot.ai/v1",
+            "api_key_env": "MOONSHOT_API_KEY",
+            "api_key_envs": ["MOONSHOT_API_KEY", "KIMI_API_KEY"],
+            "tool_protocol": "native",
+        },
+        "deepinfra": {
+            "type": "openai",
+            "base_url": "https://api.deepinfra.com/v1/openai",
+            "api_key_env": "DEEPINFRA_API_KEY",
+            "api_key_envs": ["DEEPINFRA_API_KEY", "DEEPINFRA_TOKEN"],
+            "tool_protocol": "native",
+        },
+        "sambanova": {
+            "type": "openai",
+            "base_url": "https://api.sambanova.ai/v1",
+            "api_key_env": "SAMBANOVA_API_KEY",
+            "api_key_envs": ["SAMBANOVA_API_KEY"],
+            "tool_protocol": "native",
+        },
         "ollama": {
             "type": "openai",
             "base_url": "http://127.0.0.1:11434/v1",
@@ -175,6 +362,14 @@ DEFAULTS: dict[str, Any] = {
     "shell": {
         "timeout": 120,
         "max_output": 12000,
+        # Optional OS-level confinement: off (default), bwrap (Linux),
+        # sandbox-exec (macOS), or docker (any OS with Docker).
+        "sandbox": "off",
+        "sandbox_image": "debian:stable-slim",
+        "sandbox_network": False,
+        # bwrap only: mount an empty tmpfs over the home directories so a
+        # sandboxed command cannot read saved keys, tokens, or shell history.
+        "sandbox_hide_home": False,
         "env_deny": [
             "*_API_KEY",
             "*_TOKEN",
@@ -221,6 +416,12 @@ DEFAULTS: dict[str, Any] = {
         "keep_recent_turns": 1,
         "subagent_turns": 16,
         "max_tool_output": 12000,
+        "parallel_tools": True,
+        "tool_concurrency": 4,
+        # Optional per-session safety limits. max_cost is USD and needs a
+        # matching prices entry; max_total_tokens counts input + output.
+        "max_cost": None,
+        "max_total_tokens": None,
     },
     "ui": {
         "color": True,
@@ -235,6 +436,14 @@ DEFAULTS: dict[str, Any] = {
 }
 
 
+TOP_LEVEL_KEYS = frozenset(DEFAULTS) | {
+    "api_keys",
+    "api_key_envs",
+    "max_tokens_field",
+    "stream_usage",
+}
+
+
 def _merge(base: dict, overlay: dict) -> dict:
     """Recursive dict merge; lists and scalars replace wholesale."""
     result = copy.deepcopy(base)
@@ -244,6 +453,88 @@ def _merge(base: dict, overlay: dict) -> dict:
         else:
             result[key] = copy.deepcopy(value)
     return result
+
+
+def _list_union(first: Any, second: Any) -> list[Any]:
+    merged: list[Any] = []
+    for item in [*(first or []), *(second or [])]:
+        if item not in merged:
+            merged.append(item)
+    return merged
+
+
+def _safe_project_layer(layer: dict[str, Any], current: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Return only the restrictive part of an untrusted project config.
+
+    A repository must not be able to raise its own permissions, add outside
+    paths, redirect API traffic, disable the sandbox, or enable executable
+    hooks and MCP servers. It may still add deny rules, protected paths, and
+    extra environment names to hide.
+    """
+    safe: dict[str, Any] = {}
+    skipped: list[str] = []
+    for key, value in layer.items():
+        if key == "permissions" and isinstance(value, dict):
+            permissions: dict[str, Any] = {}
+            if isinstance(value.get("deny"), list):
+                permissions["deny"] = list(value["deny"])
+            rules = value.get("rules")
+            if isinstance(rules, dict) and isinstance(rules.get("deny"), list):
+                permissions["rules"] = {"deny": list(rules["deny"])}
+            if isinstance(value.get("protected"), list):
+                permissions["protected"] = list(value["protected"])
+            if permissions:
+                safe["permissions"] = permissions
+            skipped.extend(
+                f"permissions.{name}"
+                for name in sorted(set(value) - {"deny", "rules", "protected"})
+            )
+            if isinstance(rules, dict):
+                skipped.extend(
+                    f"permissions.rules.{name}"
+                    for name in sorted(set(rules) - {"deny"})
+                )
+        elif key == "shell" and isinstance(value, dict):
+            if isinstance(value.get("env_deny"), list):
+                safe["shell"] = {"env_deny": list(value["env_deny"])}
+            skipped.extend(
+                f"shell.{name}" for name in sorted(set(value) - {"env_deny"})
+            )
+        elif key == "web" and isinstance(value, dict):
+            web = {name: False for name in ("enabled", "fetch", "search") if value.get(name) is False}
+            if value.get("allow_local") is True:
+                skipped.append("web.allow_local")
+            skipped.extend(
+                f"web.{name}"
+                for name in sorted(set(value) - {"enabled", "fetch", "search", "allow_local"})
+            )
+            if web:
+                safe["web"] = web
+        else:
+            skipped.append(str(key))
+
+    # Lists in an untrusted layer are additive only. It cannot remove a user's
+    # deny rule or unprotect a directory by supplying a shorter list.
+    base_permissions = current.get("permissions") if isinstance(current.get("permissions"), dict) else {}
+    if "permissions" in safe:
+        permissions = safe["permissions"]
+        if "deny" in permissions:
+            permissions["deny"] = _list_union(base_permissions.get("deny"), permissions["deny"])
+        if "rules" in permissions:
+            base_rules = base_permissions.get("rules") if isinstance(base_permissions.get("rules"), dict) else {}
+            permissions["rules"]["deny"] = _list_union(
+                base_rules.get("deny"), permissions["rules"]["deny"]
+            )
+        if "protected" in permissions:
+            permissions["protected"] = _list_union(
+                base_permissions.get("protected"), permissions["protected"]
+            )
+    if "shell" in safe:
+        base_shell = current.get("shell") if isinstance(current.get("shell"), dict) else {}
+        safe["shell"]["env_deny"] = _list_union(
+            base_shell.get("env_deny"), safe["shell"]["env_deny"]
+        )
+    return safe, sorted(set(skipped))
 
 
 def _deep_get(raw: dict, path: tuple[str, ...], default: Any = None) -> Any:
@@ -294,7 +585,23 @@ class Config:
     explicit_path: Path | None = None
     loaded_files: list[str] = field(default_factory=list)
     mode: str = "ask"
+    warnings: list[str] = field(default_factory=list)
+    project_trusted: bool = False
     _mcp_manager: Any = field(default=None, init=False, repr=False, compare=False)
+    _stored_keys: dict[str, str | None] = field(default_factory=dict, init=False, repr=False, compare=False)
+
+    def invalidate_credentials(self, name: str | None = None) -> None:
+        if name is None:
+            self._stored_keys.clear()
+        else:
+            self._stored_keys.pop(name, None)
+
+    def _stored_key(self, name: str) -> str | None:
+        if name not in self._stored_keys:
+            from .credentials import load_secret
+
+            self._stored_keys[name] = load_secret(self.home, name)
+        return self._stored_keys[name]
 
     @classmethod
     def load(
@@ -302,6 +609,7 @@ class Config:
         cwd: Path | None = None,
         config_path: Path | None = None,
         overrides: dict[str, Any] | None = None,
+        trust_project: bool = False,
     ) -> "Config":
         cwd = (cwd or Path.cwd()).resolve()
         home_env = os.environ.get("HEADS_HOME")
@@ -322,10 +630,20 @@ class Config:
 
         raw = copy.deepcopy(DEFAULTS)
         loaded: list[str] = []
+        warnings: list[str] = []
         for path in (user_path, project_path):
             if path and path.exists():
                 try:
-                    raw = _merge(raw, read_json(path))
+                    layer = read_json(path)
+                    warnings.extend(_config_warnings(layer, str(path)))
+                    if path == project_path and not trust_project:
+                        layer, skipped = _safe_project_layer(layer, raw)
+                        if skipped:
+                            warnings.append(
+                                f"{path}: untrusted project config skipped {', '.join(skipped)}; "
+                                "run with --trust-project to enable"
+                            )
+                    raw = _merge(raw, layer)
                     loaded.append(str(path))
                 except ValueError as exc:
                     raise ConfigError(str(exc)) from exc
@@ -334,7 +652,9 @@ class Config:
             if not explicit.exists():
                 raise ConfigError(f"config file not found: {explicit}")
             try:
-                raw = _merge(raw, read_json(explicit))
+                layer = read_json(explicit)
+                warnings.extend(_config_warnings(layer, str(explicit)))
+                raw = _merge(raw, layer)
                 loaded.append(str(explicit))
             except ValueError as exc:
                 raise ConfigError(str(exc)) from exc
@@ -380,10 +700,34 @@ class Config:
                 "routing.cooldown and routing.auth_cooldown must be >= 0; routing.max_attempts must be >= 1"
             ) from None
 
-        for key in ("permissions", "web", "hooks", "mcp"):
+        for key in ("permissions", "web", "hooks", "mcp", "shell", "agent", "ui", "routing"):
             section = raw.get(key)
             if section is not None and not isinstance(section, dict):
                 raise ConfigError(f"{key} must be an object")
+        sandbox = str((raw.get("shell") or {}).get("sandbox") or "off").lower()
+        if sandbox not in ("off", "bwrap", "sandbox-exec", "docker"):
+            raise ConfigError("shell.sandbox must be off, bwrap, sandbox-exec, or docker")
+        if sandbox == "docker" and not str((raw.get("shell") or {}).get("sandbox_image") or "").strip():
+            raise ConfigError("shell.sandbox_image must not be empty when shell.sandbox is docker")
+        agent_settings = raw.get("agent") or {}
+        for key in ("max_cost", "max_total_tokens"):
+            value = agent_settings.get(key)
+            if value is None or value == "":
+                continue
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                raise ConfigError(f"agent.{key} must be a number or null") from None
+            if number < 0:
+                raise ConfigError(f"agent.{key} must be >= 0")
+            if key == "max_total_tokens" and not float(number).is_integer():
+                raise ConfigError("agent.max_total_tokens must be a whole number")
+        concurrency = agent_settings.get("tool_concurrency", 4)
+        try:
+            if int(concurrency) < 1:
+                raise ValueError
+        except (TypeError, ValueError):
+            raise ConfigError("agent.tool_concurrency must be an integer >= 1") from None
         rules = (raw.get("permissions") or {}).get("rules")
         if rules is not None and not isinstance(rules, dict):
             raise ConfigError("permissions.rules must be an object with allow/deny arrays")
@@ -406,6 +750,8 @@ class Config:
             explicit_path=config_path.expanduser().resolve() if config_path else None,
             loaded_files=loaded,
             mode=mode,
+            warnings=warnings,
+            project_trusted=bool(trust_project),
         )
 
     @property
@@ -625,6 +971,7 @@ class Config:
             rows.append((label, text))
 
         add("api_key", settings.api_key)
+        add("credential store", self._stored_key(settings.name))
         literal = entry.get("api_keys", self.raw.get("api_keys"))
         if isinstance(literal, list):
             for index, value in enumerate(literal, start=1):

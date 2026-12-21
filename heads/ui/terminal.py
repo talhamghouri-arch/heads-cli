@@ -277,6 +277,22 @@ class TerminalUI(UI):
         self._at_blank = False
         return answer
 
+    def request_choice(self, prompt: str, options: list[str], default: int = 0) -> int | None:
+        self.spinner.stop()
+        self._blank()
+        if not _interactive() or not options:
+            return None
+        sys.stdout.write(self.theme.bold("  ? ") + sanitize(prompt) + "\n")
+        sys.stdout.write(self.theme.dim("    up/down choose - Enter confirm - Esc cancel") + "\n")
+        sys.stdout.flush()
+        choice = choose_option(
+            [sanitize(option) for option in options],
+            self.theme,
+            default=default,
+        )
+        self._at_blank = False
+        return choice
+
     def tool_result(self, name: str, output: ToolOutput) -> None:
         self.spinner.stop()
         self._flush_stream()

@@ -8,7 +8,6 @@ prompt-injected page cannot turn ``web_fetch`` into an SSRF probe.
 
 from __future__ import annotations
 
-import gzip
 import http.client
 import ipaddress
 import os
@@ -321,6 +320,16 @@ def _opener(allow_local: bool) -> urllib.request.OpenerDirector:
     )
 
 
+def _inflate_limited(data: bytes, wbits: int, limit: int) -> tuple[bytes | None, bool]:
+    """Decompress with a hard output cap so a small gzip bomb cannot use all memory."""
+    try:
+        decompressor = zlib.decompressobj(wbits)
+        output = decompressor.decompress(data, limit + 1)
+    except zlib.error:
+        return None, False
+    return output[:limit], len(output) > limit
+
+
 def _fetch(url: str, timeout: float, max_bytes: int, allow_local: bool) -> tuple[str, str, str, bool]:
     url = validate_url(url, allow_local)
     request = urllib.request.Request(
@@ -348,20 +357,18 @@ def _fetch(url: str, timeout: float, max_bytes: int, allow_local: bool) -> tuple
     truncated = len(data) > max_bytes
     data = data[:max_bytes]
     if content_encoding in ("gzip", "x-gzip"):
-        try:
-            data = gzip.decompress(data)
-        except (OSError, EOFError, zlib.error):
-            pass
+        inflated, capped = _inflate_limited(data, 16 + zlib.MAX_WBITS, max_bytes)
+        if inflated is not None:
+            data = inflated
+            truncated = truncated or capped
     elif content_encoding == "deflate":
-        try:
-            data = zlib.decompress(data)
-        except zlib.error:
-            try:
-                data = zlib.decompress(data, -zlib.MAX_WBITS)
-            except zlib.error:
-                pass
+        inflated, capped = _inflate_limited(data, zlib.MAX_WBITS, max_bytes)
+        if inflated is None:
+            inflated, capped = _inflate_limited(data, -zlib.MAX_WBITS, max_bytes)
+        if inflated is not None:
+            data = inflated
+            truncated = truncated or capped
     if len(data) > max_bytes:
-        # Decompression can expand a small body past the byte cap.
         data = data[:max_bytes]
         truncated = True
     try:

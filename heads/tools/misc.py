@@ -161,6 +161,7 @@ def _preview_ask(ctx: ToolContext, args: dict[str, Any]) -> tuple[str, str]:
 
 
 def _preview_task(ctx: ToolContext, args: dict[str, Any]) -> tuple[str, str]:
+    kind = "editing" if args.get("allow_edits") else "read-only"
     raw_tasks = args.get("tasks")
     if isinstance(raw_tasks, list) and raw_tasks:
         lines = []
@@ -168,8 +169,8 @@ def _preview_task(ctx: ToolContext, args: dict[str, Any]) -> tuple[str, str]:
             if not isinstance(item, dict):
                 continue
             lines.append(f"{index}. {item.get('description', '')}\n   {str(item.get('prompt', ''))[:600]}")
-        return f"Delegate {len(raw_tasks)} read-only subagents", "\n".join(lines)
-    return f"Subagent: {args.get('description', '')}", str(args.get("prompt", ""))
+        return f"Delegate {len(raw_tasks)} {kind} subagents", "\n".join(lines)
+    return f"{kind.capitalize()} subagent: {args.get('description', '')}", str(args.get("prompt", ""))
 
 
 MISC_TOOLS = [
